@@ -1,0 +1,156 @@
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  Query,
+  UseGuards,
+  UseInterceptors,
+  UseFilters,
+  ParseUUIDPipe,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiNotFoundResponse, ApiForbiddenResponse } from '@nestjs/swagger';
+import { CommandBus } from '@nestjs/cqrs';
+import { QueryBus } from '@nestjs/cqrs';
+import { PermissionsGuard } from '../../core/permissions/permissions.guard';
+import { Permissions, Roles } from '../../common/decorators/roles.decorator';
+import { BusinessRole } from '../../core/roles/roles.enum';
+import { CreateBusinessCommand } from './commands/create-business.command';
+import { GetBusinessQuery } from './queries/get-business.query';
+import { CreateBusinessResult } from './commands/create-business.command';
+import { GetBusinessResult } from './queries/get-business.query';
+import { UpdateBusinessDto } from './dto/create-business.dto';
+import { BusinessService } from './business.service';
+import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
+import { TransformInterceptor } from '../../common/guards/transform.interceptor';
+import { ApiResponseDto } from '../../common/dto/api-response.dto';
+import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
+import { ValidationPipe } from '@nestjs/common';
+import { CreateBusinessDto, InviteEmployeeDto, UpdateEmployeeDto } from './dto/create-business.dto';
+
+@ApiTags('Business')
+@ApiBearerAuth()
+@UseInterceptors(RequestIdInterceptor, TransformInterceptor)
+@UseFilters(AllExceptionsFilter)
+@Controller('businesses')
+export class BusinessController {
+  constructor(
+    private commandDispatcher: CommandBus,
+    private queryDispatcher: QueryBus,
+    private businessService: BusinessService,
+  ) {}
+
+  @Post()
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BUSINESS_OWNER)
+  @Permissions('tenant.manage')
+  @ApiOperation({ summary: 'Create a new business tenant' })
+  @ApiCreatedResponse({ description: 'Business created successfully' })
+  @HttpCode(HttpStatus.CREATED)
+  async create(@Body(ValidationPipe) dto: CreateBusinessDto) {
+    const command = new CreateBusinessCommand(
+      dto.slug,
+      dto.name,
+      dto.legalName,
+      dto.email,
+      dto.phone,
+      dto.logoUrl,
+      dto.coverImageUrl,
+      dto.plan as any,
+      (dto.status as any) || 'Active',
+      dto.ownerId,
+      dto.branchCount || 0,
+    );
+
+    const result = await this.commandDispatcher.execute(command);
+
+    return {
+      status: 'success' as const,
+      message: 'Business created successfully',
+      data: result,
+    };
+  }
+
+  @Get()
+  @Roles(BusinessRole.PLATFORM_ADMIN)
+  @Permissions('tenant.view')
+  @ApiOperation({ summary: 'List all businesses (admin only)' })
+  @ApiOkResponse({ description: 'List of businesses' })
+  async list(@Query() query: { page?: number; limit?: number; status?: string }) {
+    const businesses = await this.businessService.listAll();
+    return {
+      status: 'success' as const,
+      message: 'Businesses retrieved',
+      data: businesses,
+      meta: {
+        requestId: (query as any).requestId,
+        timestamp: new Date().toISOString(),
+      },
+    };
+  }
+
+  @Get(':id')
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BUSINESS_OWNER)
+  @Permissions('tenant.view', 'dashboard.view')
+  @ApiOperation({ summary: 'Get business by ID' })
+  @ApiOkResponse({ description: 'Business details' })
+  @ApiNotFoundResponse({ description: 'Business not found' })
+  async getById(@Param('id', ParseUUIDPipe) id: string) {
+    const result = await this.queryDispatcher.execute(new GetBusinessQuery(id, undefined));
+    return {
+      status: 'success' as const,
+      message: 'Business retrieved',
+      data: result,
+    };
+  }
+
+  @Get('slug/:slug')
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BUSINESS_OWNER)
+  @Permissions('tenant.view', 'dashboard.view')
+  @ApiOperation({ summary: 'Get business by slug' })
+  @ApiOkResponse({ description: 'Business details' })
+  @ApiNotFoundResponse({ description: 'Business not found' })
+  async getBySlug(@Param('slug') slug: string) {
+    const result = await this.queryDispatcher.execute(new GetBusinessQuery(undefined, slug));
+    return {
+      status: 'success' as const,
+      message: 'Business retrieved',
+      data: result,
+    };
+  }
+
+  @Patch(':id')
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BUSINESS_OWNER)
+  @Permissions('tenant.manage')
+  @ApiOperation({ summary: 'Update business' })
+  @ApiOkResponse({ description: 'Business updated' })
+  @ApiNotFoundResponse({ description: 'Business not found' })
+  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateBusinessDto) {
+    const updated = await this.businessService.updateSettings(id, dto);
+    return {
+      status: 'success' as const,
+      message: 'Business updated successfully',
+      data: updated,
+    };
+  }
+
+  @Delete(':id')
+  @Roles(BusinessRole.PLATFORM_ADMIN)
+  @Permissions('tenant.manage')
+  @ApiOperation({ summary: 'Suspend/delete business (admin only)' })
+  @ApiOkResponse({ description: 'Business suspended' })
+  @ApiNotFoundResponse({ description: 'Business not found' })
+  @HttpCode(HttpStatus.OK)
+  async archive(@Param('id', ParseUUIDPipe) id: string) {
+    await this.businessService.setStatus(id, 'Suspended');
+    return {
+      status: 'success' as const,
+      message: 'Business suspended successfully',
+    };
+  }
+}

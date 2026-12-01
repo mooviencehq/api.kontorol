@@ -1,0 +1,763 @@
+import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { CommandBus, QueryBus } from '@nestjs/cqrs';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository, In, Like, LessThanOrEqual, FindOptionsWhere, Not } from 'typeorm';
+import { Product } from './entities/product.entity';
+import { ProductCategory } from './entities/product-category.entity';
+import { ProductBrand } from './entities/product-brand.entity';
+import { ProductUnit } from './entities/product-unit.entity';
+import { StockTransaction } from './entities/stock-transaction.entity';
+import { CreateProductCommand, UpdateProductCommand, StockInCommand, StockOutCommand, StockTransferCommand, StockAdjustmentCommand, RecordDamagedGoodsCommand, RecordExpiredProductsCommand, ProductCreatedEvent, ProductUpdatedEvent, StockInRecordedEvent, StockOutRecordedEvent, StockTransferredEvent, StockAdjustedEvent } from './commands/create-product.command';
+import { GetProductsQuery, GetProductByIdQuery, SearchProductsQuery, GetLowStockProductsQuery, GetProductStockByBranchQuery, GetProductCategoriesQuery, GetProductBrandsQuery, GetProductUnitsQuery, GetProductsResult, GetProductByIdResult, SearchProductsResult, GetLowStockProductsResult, GetProductStockByBranchResult, GetProductCategoriesResult, GetProductBrandsResult, GetProductUnitsResult } from './queries/get-products.query';
+import { v4 as uuidv4 } from 'uuid';
+
+@Injectable()
+export class ProductService {
+  constructor(
+    private commandDispatcher: CommandBus,
+    private queryDispatcher: QueryBus,
+    @InjectRepository(Product)
+    private productRepo: Repository<Product>,
+    @InjectRepository(ProductCategory)
+    private categoryRepo: Repository<ProductCategory>,
+    @InjectRepository(ProductBrand)
+    private brandRepo: Repository<ProductBrand>,
+    @InjectRepository(ProductUnit)
+    private unitRepo: Repository<ProductUnit>,
+    @InjectRepository(StockTransaction)
+    private stockTransactionRepo: Repository<StockTransaction>,
+  ) {}
+
+  // ─── Product CRUD ──────────────────────────────────────────────────────
+
+  async createProduct(command: CreateProductCommand) {
+    // Check SKU uniqueness
+    const existingSku = await this.productRepo.findOne({ where: { sku: command.sku, tenantId: command.tenantId } });
+    if (existingSku) {
+      throw new ConflictException(`Product with SKU '${command.sku}' already exists in this tenant`);
+    }
+
+    const product = (this.productRepo as any).create({
+      id: uuidv4(),
+      tenantId: command.tenantId,
+      branchId: command.branchId,
+      sku: command.sku,
+      barcode: command.barcode,
+      name: command.name,
+      description: command.description,
+      categoryId: command.categoryId,
+      brandId: command.brandId,
+      unitId: command.unitId,
+      costPrice: command.costPrice,
+      sellingPrice: command.sellingPrice,
+      markup: command.markup,
+      stockQty: command.stockQty,
+      reorderPoint: command.reorderPoint,
+      minStockQty: command.minStockQty,
+      maxStockQty: command.maxStockQty,
+      isOnlineVisible: command.isOnlineVisible,
+      isOnlinePurchasable: command.isOnlinePurchasable,
+      isPrescriptionRequired: command.isPrescriptionRequired,
+      isFeatured: command.isFeatured,
+      weight: command.weight,
+      weightUnit: command.weightUnit,
+      dimensions: command.dimensions ? JSON.stringify(command.dimensions) : null,
+      expiryDate: command.expiryDate,
+      batchNumber: command.batchNumber,
+      serialNumber: command.serialNumber,
+      images: command.images,
+      tags: command.tags,
+      attributes: command.attributes,
+      variants: command.variants,
+      bundles: command.bundles,
+      createdBy: command.createdBy,
+      createdAt: command.createdAt,
+    });
+
+    const saved = await this.productRepo.save(product);
+
+    // Emit event
+    this.emit(new ProductCreatedEvent(
+      saved.id,
+      saved.tenantId,
+      saved.sku,
+      saved.name,
+      saved.categoryId,
+      saved.brandId,
+      saved.createdBy,
+      saved.createdAt,
+    ));
+
+    return saved;
+  }
+
+  async updateProduct(command: UpdateProductCommand) {
+    const product = await this.productRepo.findOne({ where: { id: command.productId, tenantId: command.tenantId } });
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    const updates: Partial<Product> = {};
+
+    if (command.name !== undefined) updates.name = command.name;
+    if (command.description !== undefined) updates.description = command.description;
+    if (command.categoryId !== undefined) updates.categoryId = command.categoryId;
+    if (command.brandId !== undefined) updates.brandId = command.brandId;
+    if (command.unitId !== undefined) updates.unitId = command.unitId;
+    if (command.costPrice !== undefined) updates.costPrice = command.costPrice;
+    if (command.sellingPrice !== undefined) updates.sellingPrice = command.sellingPrice;
+    if (command.markup !== undefined) updates.markup = command.markup;
+    if (command.reorderPoint !== undefined) updates.reorderPoint = command.reorderPoint;
+    if (command.minStockQty !== undefined) updates.minStockQty = command.minStockQty;
+    if (command.maxStockQty !== undefined) updates.maxStockQty = command.maxStockQty;
+    if (command.isOnlineVisible !== undefined) updates.isOnlineVisible = command.isOnlineVisible;
+    if (command.isOnlinePurchasable !== undefined) updates.isOnlinePurchasable = command.isOnlinePurchasable;
+    if (command.isPrescriptionRequired !== undefined) updates.isPrescriptionRequired = command.isPrescriptionRequired;
+    if (command.isFeatured !== undefined) updates.isFeatured = command.isFeatured;
+    if (command.weight !== undefined) updates.weight = command.weight;
+    if (command.weightUnit !== undefined) updates.weightUnit = command.weightUnit;
+    if (command.dimensions !== undefined) updates.dimensions = JSON.stringify(command.dimensions);
+    if (command.images !== undefined) updates.images = command.images;
+    if (command.tags !== undefined) updates.tags = command.tags;
+    if (command.attributes !== undefined) updates.attributes = command.attributes;
+    if (command.variants !== undefined) updates.variants = command.variants;
+
+    await this.productRepo.update(command.productId, updates);
+
+    const updated = await this.productRepo.findOne({ where: { id: command.productId } });
+
+    // Emit event
+    this.emit(new ProductUpdatedEvent(updated.id, updated.tenantId, command.updatedBy, new Date()));
+
+    return updated;
+  }
+
+  async deleteProduct(productId: string, tenantId: string) {
+    const product = await this.productRepo.findOne({ where: { id: productId, tenantId } });
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    await this.productRepo.delete(productId);
+  }
+
+  // ─── Stock Operations ───────────────────────────────────────────────────
+
+  async recordStockIn(command: StockInCommand) {
+    const product = await this.productRepo.findOne({ where: { id: command.productId, tenantId: command.tenantId, branchId: command.branchId } });
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    const transaction = (this.stockTransactionRepo as any).create({
+      id: uuidv4(),
+      tenantId: command.tenantId,
+      productId: command.productId,
+      branchId: command.branchId,
+      type: 'stock_in',
+      quantity: command.quantity,
+      costPrice: command.costPrice,
+      supplierId: command.supplierId,
+      purchaseOrderId: command.purchaseOrderId,
+      batchNumber: command.batchNumber,
+      expiryDate: command.expiryDate,
+      serialNumber: command.serialNumber,
+      reference: command.reference,
+      userId: command.receivedBy,
+      notes: command.notes,
+      createdAt: command.receivedAt,
+    });
+
+    await this.stockTransactionRepo.save(transaction);
+
+    // Update product stock
+    product.stockQty += command.quantity;
+    product.costPrice = command.costPrice; // Update to latest cost (FIFO/LIFO logic can be added)
+    await this.productRepo.save(product);
+
+    // Emit event
+    this.emit(new StockInRecordedEvent(
+      command.productId,
+      command.tenantId,
+      command.branchId,
+      command.quantity,
+      command.costPrice,
+      command.receivedBy,
+      command.receivedAt,
+    ));
+
+    return { productId: command.productId, quantity: command.quantity, newStockQty: product.stockQty };
+  }
+
+  async recordStockOut(command: StockOutCommand) {
+    const product = await this.productRepo.findOne({ where: { id: command.productId, tenantId: command.tenantId, branchId: command.branchId } });
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    if (product.stockQty < command.quantity) {
+      throw new ConflictException(`Insufficient stock. Available: ${product.stockQty}, Requested: ${command.quantity}`);
+    }
+
+    const transaction = (this.stockTransactionRepo as any).create({
+      id: uuidv4(),
+      tenantId: command.tenantId,
+      productId: command.productId,
+      branchId: command.branchId,
+      type: 'stock_out',
+      quantity: command.quantity,
+      sellingPrice: command.sellingPrice,
+      saleId: command.saleId,
+      orderId: command.orderId,
+      userId: command.adjustedBy,
+      notes: command.notes,
+      createdAt: new Date(),
+    });
+
+    await this.stockTransactionRepo.save(transaction);
+
+    product.stockQty -= command.quantity;
+    await this.productRepo.save(product);
+
+    // Emit event
+    this.emit(new StockOutRecordedEvent(
+      command.productId,
+      command.tenantId,
+      command.branchId,
+      command.quantity,
+      command.sellingPrice,
+      command.reason,
+      command.adjustedBy,
+      new Date(),
+    ));
+
+    return { productId: command.productId, quantity: command.quantity, newStockQty: product.stockQty };
+  }
+
+  async recordStockTransfer(command: StockTransferCommand) {
+    const fromProduct = await this.productRepo.findOne({ where: { id: command.productId, tenantId: command.tenantId, branchId: command.fromBranchId } });
+    if (!fromProduct) {
+      throw new NotFoundException('Product not found in source branch');
+    }
+
+    if (fromProduct.stockQty < command.quantity) {
+      throw new ConflictException(`Insufficient stock in source branch. Available: ${fromProduct.stockQty}, Requested: ${command.quantity}`);
+    }
+
+    const toProduct = await this.productRepo.findOne({ where: { id: command.productId, tenantId: command.tenantId, branchId: command.toBranchId } });
+
+    // Create transactions
+    const outTransaction = (this.stockTransactionRepo as any).create({
+      id: uuidv4(),
+      tenantId: command.tenantId,
+      productId: command.productId,
+      branchId: command.fromBranchId,
+      type: 'transfer_out',
+      quantity: command.quantity,
+      costPrice: command.costPrice,
+      reference: command.reference,
+      userId: command.transferredBy,
+      notes: command.notes,
+      createdAt: command.transferredAt,
+    });
+
+    const inTransaction = (this.stockTransactionRepo as any).create({
+      id: uuidv4(),
+      tenantId: command.tenantId,
+      productId: command.productId,
+      branchId: command.toBranchId,
+      type: 'transfer_in',
+      quantity: command.quantity,
+      costPrice: command.costPrice,
+      reference: command.reference,
+      userId: command.transferredBy,
+      notes: command.notes,
+      createdAt: command.transferredAt,
+    });
+
+    await this.stockTransactionRepo.save([outTransaction, inTransaction]);
+
+    fromProduct.stockQty -= command.quantity;
+    await this.productRepo.save(fromProduct);
+
+    if (toProduct) {
+      toProduct.stockQty += command.quantity;
+      await this.productRepo.save(toProduct);
+    } else {
+      // Create new product record for destination branch
+      const newProduct = (this.productRepo as any).create({
+        id: uuidv4(),
+        tenantId: command.tenantId,
+        branchId: command.toBranchId,
+        sku: fromProduct.sku,
+        barcode: fromProduct.barcode,
+        name: fromProduct.name,
+        description: fromProduct.description,
+        categoryId: fromProduct.categoryId,
+        brandId: fromProduct.brandId,
+        unitId: fromProduct.unitId,
+        costPrice: command.costPrice,
+        sellingPrice: fromProduct.sellingPrice,
+        markup: fromProduct.markup,
+        stockQty: command.quantity,
+        reorderPoint: fromProduct.reorderPoint,
+        minStockQty: fromProduct.minStockQty,
+        maxStockQty: fromProduct.maxStockQty,
+        isOnlineVisible: fromProduct.isOnlineVisible,
+        isOnlinePurchasable: fromProduct.isOnlinePurchasable,
+        isPrescriptionRequired: fromProduct.isPrescriptionRequired,
+        isFeatured: fromProduct.isFeatured,
+        weight: fromProduct.weight,
+        weightUnit: fromProduct.weightUnit,
+        images: fromProduct.images,
+        tags: fromProduct.tags,
+        attributes: fromProduct.attributes,
+        createdBy: fromProduct.createdBy,
+      });
+      await this.productRepo.save(newProduct);
+    }
+
+    // Emit event
+    this.emit(new StockTransferredEvent(
+      command.productId,
+      command.tenantId,
+      command.fromBranchId,
+      command.toBranchId,
+      command.quantity,
+      command.transferredBy,
+      command.transferredAt,
+    ));
+
+    return { productId: command.productId, fromBranchId: command.fromBranchId, toBranchId: command.toBranchId, quantity: command.quantity };
+  }
+
+  async recordStockAdjustment(command: StockAdjustmentCommand) {
+    const product = await this.productRepo.findOne({ where: { id: command.productId, tenantId: command.tenantId, branchId: command.branchId } });
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    const transaction = (this.stockTransactionRepo as any).create({
+      id: uuidv4(),
+      tenantId: command.tenantId,
+      productId: command.productId,
+      branchId: command.branchId,
+      type: 'adjustment',
+      quantity: command.quantityChange,
+      userId: command.adjustedBy,
+      notes: command.notes,
+      createdAt: new Date(),
+    });
+
+    await this.stockTransactionRepo.save(transaction);
+
+    product.stockQty += command.quantityChange;
+    await this.productRepo.save(product);
+
+    // Emit event
+    this.emit(new StockAdjustedEvent(
+      command.productId,
+      command.tenantId,
+      command.branchId,
+      command.quantityChange,
+      command.reason,
+      command.adjustedBy,
+      new Date(),
+    ));
+
+    return { productId: command.productId, quantityChange: command.quantityChange, newStockQty: product.stockQty };
+  }
+
+  async recordDamagedGoods(command: RecordDamagedGoodsCommand) {
+    return this.recordStockAdjustment(new StockAdjustmentCommand(
+      command.tenantId,
+      command.productId,
+      command.branchId,
+      -command.quantity,
+      `Damaged: ${command.reason}`,
+      command.damagedBy,
+      new Date(),
+      command.notes,
+    ));
+  }
+
+  async recordExpiredProducts(command: RecordExpiredProductsCommand) {
+    return this.recordStockAdjustment(new StockAdjustmentCommand(
+      command.tenantId,
+      command.productId,
+      command.branchId,
+      -command.quantity,
+      `Expired: ${command.expiryDate}`,
+      command.recordedBy,
+      new Date(),
+      command.notes,
+    ));
+  }
+
+  // ─── Queries ────────────────────────────────────────────────────────────
+
+  async getProducts(query: GetProductsQuery): Promise<GetProductsResult> {
+    const where: FindOptionsWhere<Product> = { tenantId: query.tenantId };
+
+    if (query.branchId) {
+      where.branchId = query.branchId;
+    }
+
+    if (query.categoryId) {
+      where.categoryId = query.categoryId;
+    }
+
+    if (query.brandId) {
+      where.brandId = query.brandId;
+    }
+
+    if (query.search) {
+      where.name = Like(`%${query.search}%`);
+    }
+
+    if (query.onlyOnlineVisible) {
+      where.isOnlineVisible = true;
+    }
+
+    if (query.onlyAvailable) {
+      where.stockQty = Not(0);
+    }
+
+    const order = {};
+    if (query.sortBy === 'name') order['name'] = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
+    else if (query.sortBy === 'sku') order['sku'] = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
+    else if (query.sortBy === 'createdAt') order['createdAt'] = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
+    else if (query.sortBy === 'stockQty') order['stockQty'] = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
+    else if (query.sortBy === 'sellingPrice') order['sellingPrice'] = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
+
+    const [products, total] = await this.productRepo.findAndCount({
+      where,
+      order,
+      skip: (query.page - 1) * query.limit,
+      take: query.limit,
+      relations: query.includeVariants ? ['variants'] : [],
+    });
+
+    const items = products.map(p => ({
+      id: p.id,
+      tenantId: p.tenantId,
+      branchId: p.branchId,
+      sku: p.sku,
+      barcode: p.barcode,
+      name: p.name,
+      description: p.description,
+      categoryId: p.categoryId,
+      brandId: p.brandId,
+      unitId: p.unitId,
+      costPrice: p.costPrice,
+      sellingPrice: p.sellingPrice,
+      markup: p.markup,
+      stockQty: p.stockQty,
+      reorderPoint: p.reorderPoint,
+      minStockQty: p.minStockQty,
+      maxStockQty: p.maxStockQty,
+      isOnlineVisible: p.isOnlineVisible,
+      isOnlinePurchasable: p.isOnlinePurchasable,
+      isPrescriptionRequired: p.isPrescriptionRequired,
+      isFeatured: p.isFeatured,
+      weight: p.weight,
+      weightUnit: p.weightUnit,
+      images: p.images,
+      tags: p.tags,
+      attributes: p.attributes,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+      stockValue: p.stockQty * p.costPrice,
+      lowStock: p.stockQty <= p.reorderPoint,
+    }));
+
+    return {
+      products: items,
+      total,
+      page: query.page,
+      limit: query.limit,
+      totalPages: Math.ceil(total / query.limit),
+    };
+  }
+
+  async getProductById(query: GetProductByIdQuery): Promise<GetProductByIdResult> {
+    const product = await this.productRepo.findOne({
+      where: { id: query.productId, tenantId: query.tenantId },
+      relations: query.includeVariants ? ['variants'] : [],
+    });
+
+    if (!product) {
+      throw new NotFoundException('Product not found');
+    }
+
+    // Get stock history if requested
+    let stockHistory: StockTransaction[] = [];
+    if (query.includeStockHistory) {
+      stockHistory = await this.stockTransactionRepo.find({
+        where: { productId: query.productId },
+        order: { createdAt: 'DESC' },
+      });
+    }
+
+    return {
+      id: product.id,
+      tenantId: product.tenantId,
+      branchId: product.branchId,
+      sku: product.sku,
+      barcode: product.barcode,
+      name: product.name,
+      description: product.description,
+      categoryId: product.categoryId,
+      brandId: product.brandId,
+      unitId: product.unitId,
+      costPrice: product.costPrice,
+      sellingPrice: product.sellingPrice,
+      markup: product.markup,
+      stockQty: product.stockQty,
+      reorderPoint: product.reorderPoint,
+      minStockQty: product.minStockQty,
+      maxStockQty: product.maxStockQty,
+      isOnlineVisible: product.isOnlineVisible,
+      isOnlinePurchasable: product.isOnlinePurchasable,
+      isPrescriptionRequired: product.isPrescriptionRequired,
+      isFeatured: product.isFeatured,
+      weight: product.weight,
+      weightUnit: product.weightUnit,
+      dimensions: product.dimensions ? JSON.parse(product.dimensions) : undefined,
+      expiryDate: product.expiryDate,
+      batchNumber: product.batchNumber,
+      serialNumber: product.serialNumber,
+      images: product.images,
+      tags: product.tags,
+      attributes: product.attributes,
+      variants: product.variants || [],
+      bundles: product.bundles || [],
+      stockHistory: stockHistory.map(t => ({
+        id: t.id,
+        type: t.type,
+        quantity: t.quantity,
+        costPrice: t.costPrice,
+        sellingPrice: t.sellingPrice,
+        reference: t.reference,
+        branchId: t.branchId,
+        fromBranchId: t.fromBranchId,
+        toBranchId: t.toBranchId,
+        userId: t.userId,
+        createdAt: t.createdAt,
+        notes: t.notes,
+      })) as any,
+      createdAt: product.createdAt,
+      updatedAt: product.updatedAt,
+    };
+  }
+
+  async searchProducts(query: SearchProductsQuery): Promise<SearchProductsResult> {
+    const where: FindOptionsWhere<Product> = { tenantId: query.tenantId };
+
+    if (query.branchId) {
+      where.branchId = query.branchId;
+    }
+
+    const [products, total] = await this.productRepo.findAndCount({
+      where: {
+        ...where,
+        ...(query.query.includes(' ') ? {
+          ['$or']: [
+            { name: Like(`%${query.query}%`) },
+            { sku: Like(`%${query.query}%`) },
+            { barcode: Like(`%${query.query}%`) },
+          ],
+        } : {
+          name: Like(`%${query.query}%`),
+        }),
+      },
+      order: { stockQty: 'DESC' },
+      take: query.limit,
+    });
+
+    return {
+      products: products.map(p => ({
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        barcode: p.barcode,
+        sellingPrice: p.sellingPrice,
+        stockQty: p.stockQty,
+        isOnlineVisible: p.isOnlineVisible,
+        matchScore: this.calculateMatchScore(p.name, query.query),
+      })),
+      total,
+    };
+  }
+
+  private calculateMatchScore(productName: string, searchTerm: string): number {
+    const name = productName.toLowerCase();
+    const term = searchTerm.toLowerCase();
+
+    if (name === term) return 100;
+    if (name.startsWith(term)) return 80;
+    if (name.includes(term)) return 60;
+
+    // Word matching
+    const words = term.split(' ');
+    let matchCount = 0;
+    for (const word of words) {
+      if (name.includes(word)) matchCount++;
+    }
+
+    return Math.min(40, (matchCount / words.length) * 40);
+  }
+
+  async getLowStockProducts(query: GetLowStockProductsQuery): Promise<GetLowStockProductsResult> {
+    const where: FindOptionsWhere<Product> = { tenantId: query.tenantId };
+
+    if (query.branchId) {
+      where.branchId = query.branchId;
+    }
+
+    if (!query.includeOutOfStock) {
+      where.stockQty = Not(0);
+    }
+
+    // Products below reorder point or at zero stock
+    const [products, total] = await this.productRepo.findAndCount({
+      where: [
+        { ...where, stockQty: LessThanOrEqual(0) },
+        { ...where, stockQty: LessThanOrEqual(query.threshold || 0) },
+      ],
+      order: { stockQty: 'ASC' },
+    });
+
+    return {
+      products: products.map(p => ({
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        branchId: p.branchId,
+        stockQty: p.stockQty,
+        reorderPoint: p.reorderPoint,
+        isLowStock: p.stockQty <= p.reorderPoint && p.stockQty > 0,
+        isOutOfStock: p.stockQty === 0,
+        daysUntilStockout: p.stockQty > 0 ? this.estimateDaysUntilStockout(p) : undefined,
+      })),
+      total,
+    };
+  }
+
+  private estimateDaysUntilStockout(product: Product): number {
+    // Placeholder: implement based on average daily sales
+    return Math.ceil(product.stockQty / (product.sellingPrice || 1));
+  }
+
+  async getProductStockByBranch(query: GetProductStockByBranchQuery): Promise<GetProductStockByBranchResult> {
+    const products = await this.productRepo.find({
+      where: { id: query.productId, tenantId: query.tenantId },
+      order: { name: 'ASC' },
+    });
+
+    return {
+      branches: products.map(p => ({
+        branchId: p.branchId || 'main',
+        branchName: p.branchId ? this.getBranchName(p.branchId) : 'Main Branch',
+        stockQty: p.stockQty,
+        costPrice: p.costPrice,
+        sellingPrice: p.sellingPrice,
+        lastUpdated: p.updatedAt,
+      })),
+      totalStock: products.reduce((sum, p) => sum + p.stockQty, 0),
+    };
+  }
+
+  private getBranchName(branchId: string): string {
+    // Placeholder: fetch from branch repository
+    return 'Branch';
+  }
+
+  async getProductCategories(query: GetProductCategoriesQuery): Promise<GetProductCategoriesResult> {
+    const where: FindOptionsWhere<ProductCategory> = { tenantId: query.tenantId };
+
+    if (query.parentCategoryId) {
+      where.parentId = query.parentCategoryId;
+    }
+
+    const [categories, total] = await this.categoryRepo.findAndCount({
+      where,
+      order: { sortOrder: 'ASC' },
+      skip: (query.page - 1) * query.limit,
+      take: query.limit,
+    });
+
+    // Add product counts
+    const items = await Promise.all(categories.map(async c => {
+      const productCount = await this.productRepo.count({ where: { categoryId: c.id } });
+      const childrenCount = await this.categoryRepo.count({ where: { parentId: c.id } });
+      return {
+        id: c.id,
+        tenantId: c.tenantId,
+        parentId: c.parentId,
+        name: c.name,
+        slug: c.slug,
+        description: c.description,
+        imageUrl: c.imageUrl,
+        sortOrder: c.sortOrder,
+        productCount,
+        childrenCount,
+        createdAt: c.createdAt,
+      };
+    }));
+
+    return { categories: items, total, page: query.page, limit: query.limit };
+  }
+
+  async getProductBrands(query: GetProductBrandsQuery): Promise<GetProductBrandsResult> {
+    const [brands, total] = await this.brandRepo.findAndCount({
+      where: { tenantId: query.tenantId },
+      order: { name: 'ASC' },
+      skip: (query.page - 1) * query.limit,
+      take: query.limit,
+    });
+
+    // Add product counts
+    const items = await Promise.all(brands.map(async b => {
+      const productCount = await this.productRepo.count({ where: { brandId: b.id } });
+      return {
+        id: b.id,
+        tenantId: b.tenantId,
+        name: b.name,
+        slug: b.slug,
+        description: b.description,
+        logoUrl: b.logoUrl,
+        website: b.website,
+        productCount,
+        createdAt: b.createdAt,
+      };
+    }));
+
+    return { brands: items, total, page: query.page, limit: query.limit };
+  }
+
+  async getProductUnits(query: GetProductUnitsQuery): Promise<GetProductUnitsResult> {
+    const units = await this.unitRepo.find({
+      where: { tenantId: query.tenantId },
+      order: { name: 'ASC' },
+    });
+
+    return { units: units.map(u => ({
+      id: u.id,
+      tenantId: u.tenantId,
+      name: u.name,
+      abbreviation: u.abbreviation,
+      type: u.type,
+      conversionFactor: u.conversionFactor,
+      baseUnitId: u.baseUnitId,
+      createdAt: u.createdAt,
+    })) };
+  }
+
+  // ─── Event Emission ────────────────────────────────────────────────────
+
+  private emit(event: any): void {
+    // In production, emit via CQRS event bus to registered handlers
+    console.log(`[Event] ${event.constructor.name}: ${JSON.stringify(event)}`);
+  }
+}

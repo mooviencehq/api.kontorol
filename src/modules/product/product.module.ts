@@ -1,0 +1,80 @@
+import { Module, forwardRef } from '@nestjs/common';
+import { CqrsModule } from '@nestjs/cqrs';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { ProductController } from './product.controller';
+import { ProductService } from './product.service';
+import {
+  CreateProductHandler,
+  UpdateProductHandler,
+  StockInHandler,
+  StockOutHandler,
+  StockTransferHandler,
+  StockAdjustmentHandler,
+  RecordDamagedGoodsHandler,
+  RecordExpiredProductsHandler,
+} from './handlers/product.command.handler';
+import {
+  GetProductsHandler,
+  GetProductByIdHandler,
+  SearchProductsHandler,
+  GetLowStockProductsHandler,
+  GetProductStockByBranchHandler,
+  GetProductCategoriesHandler,
+  GetProductBrandsHandler,
+  GetProductUnitsHandler,
+} from './handlers/product.query.handler';
+import { Product, ProductVariant, ProductBundle } from './entities/product.entity';
+import { ProductCategory } from './entities/product-category.entity';
+import { ProductBrand } from './entities/product-brand.entity';
+import { ProductUnit } from './entities/product-unit.entity';
+import { StockTransaction } from './entities/stock-transaction.entity';
+import { CreateProductCommand } from './commands/create-product.command';
+import { UpdateProductCommand } from './commands/create-product.command';
+import { StockInCommand } from './commands/create-product.command';
+import { StockOutCommand } from './commands/create-product.command';
+import { StockTransferCommand } from './commands/create-product.command';
+import { StockAdjustmentCommand } from './commands/create-product.command';
+import { GetProductsQuery } from './queries/get-products.query';
+import { GetProductByIdQuery } from './queries/get-products.query';
+import { SearchProductsQuery } from './queries/get-products.query';
+import { GetLowStockProductsQuery } from './queries/get-products.query';
+import { GetProductCategoriesQuery } from './queries/get-products.query';
+import { GetProductBrandsQuery } from './queries/get-products.query';
+import { GetProductUnitsQuery } from './queries/get-products.query';
+
+@Module({
+  imports: [
+    CqrsModule,
+    TypeOrmModule.forFeature([
+      Product,
+      ProductVariant,
+      ProductBundle,
+      ProductCategory,
+      ProductBrand,
+      ProductUnit,
+      StockTransaction,
+    ]),
+  ],
+  controllers: [ProductController],
+  providers: [
+    ProductService,
+    CreateProductHandler,
+    UpdateProductHandler,
+    StockInHandler,
+    StockOutHandler,
+    StockTransferHandler,
+    StockAdjustmentHandler,
+    RecordDamagedGoodsHandler,
+    RecordExpiredProductsHandler,
+    GetProductsHandler,
+    GetProductByIdHandler,
+    SearchProductsHandler,
+    GetLowStockProductsHandler,
+    GetProductStockByBranchHandler,
+    GetProductCategoriesHandler,
+    GetProductBrandsHandler,
+    GetProductUnitsHandler,
+  ],
+  exports: [ProductService],
+})
+export class ProductModule {}
