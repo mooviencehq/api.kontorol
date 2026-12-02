@@ -8,7 +8,7 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiBody } from '@nestjs/swagger';
 import { EmailService } from './email.service';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
@@ -25,6 +25,7 @@ export class EmailController {
 
   @Post('send')
   @ApiOperation({ summary: 'Send an email' })
+  @ApiBody({ required: true, schema: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, html: { type: 'string' }, text: { type: 'string' } }, required: ['to', 'subject'], example: { to: 'user@example.com', subject: 'Hello', text: 'Hi there' } } })
   @ApiCreatedResponse({ description: 'Email sent' })
   @HttpCode(HttpStatus.CREATED)
   async send(@Body(ValidationPipe) body: any) {

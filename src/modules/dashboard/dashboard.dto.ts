@@ -1,35 +1,29 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsBoolean, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsBoolean, IsDateString } from 'class-validator';
 
 export class CreateDashboardDto {
   @IsOptional()
-  @IsUUID()
-  tenantId?: string;
-
-  @IsOptional()
-  @IsUUID()
-  branchId?: string;
-
   @IsString()
-  name!: string;
-
+  name?: string;
   @IsOptional()
   @IsString()
-  description?: string;
-
+  type?: string;
+  @IsOptional()
+  config?: any;
   @IsOptional()
   @IsString()
   status?: string;
 }
 
+
 export class UpdateDashboardDto {
   @IsOptional()
   @IsString()
   name?: string;
-
   @IsOptional()
   @IsString()
-  description?: string;
-
+  type?: string;
+  @IsOptional()
+  config?: any;
   @IsOptional()
   @IsString()
   status?: string;

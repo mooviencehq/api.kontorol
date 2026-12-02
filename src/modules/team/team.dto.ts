@@ -1,36 +1,50 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsBoolean, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsBoolean, IsDateString } from 'class-validator';
 
 export class CreateTeamDto {
   @IsOptional()
   @IsUUID()
-  tenantId?: string;
-
-  @IsOptional()
-  @IsUUID()
-  branchId?: string;
-
-  @IsString()
-  name!: string;
-
+  userId?: string;
   @IsOptional()
   @IsString()
-  description?: string;
-
+  userName?: string;
+  @IsOptional()
+  @IsString()
+  email?: string;
+  @IsOptional()
+  @IsString()
+  role?: string;
   @IsOptional()
   @IsString()
   status?: string;
+  @IsOptional()
+  @IsDateString()
+  invitedAt?: Date;
+  @IsOptional()
+  @IsDateString()
+  joinedAt?: Date;
 }
+
 
 export class UpdateTeamDto {
   @IsOptional()
-  @IsString()
-  name?: string;
-
+  @IsUUID()
+  userId?: string;
   @IsOptional()
   @IsString()
-  description?: string;
-
+  userName?: string;
+  @IsOptional()
+  @IsString()
+  email?: string;
+  @IsOptional()
+  @IsString()
+  role?: string;
   @IsOptional()
   @IsString()
   status?: string;
+  @IsOptional()
+  @IsDateString()
+  invitedAt?: Date;
+  @IsOptional()
+  @IsDateString()
+  joinedAt?: Date;
 }

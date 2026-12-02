@@ -1,35 +1,55 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsBoolean, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsBoolean, IsDateString } from 'class-validator';
 
 export class CreateSettingsDto {
   @IsOptional()
-  @IsUUID()
-  tenantId?: string;
-
-  @IsOptional()
-  @IsUUID()
-  branchId?: string;
-
   @IsString()
-  name!: string;
-
+  currency?: string;
+  @IsOptional()
+  @IsNumber()
+  taxRate?: number;
   @IsOptional()
   @IsString()
-  description?: string;
-
+  receiptTemplate?: string;
+  @IsOptional()
+  @IsString()
+  logoUrl?: string;
+  @IsOptional()
+  @IsString()
+  timezone?: string;
+  @IsOptional()
+  @IsString()
+  language?: string;
+  @IsOptional()
+  @IsString()
+  receiptFooter?: string;
   @IsOptional()
   @IsString()
   status?: string;
 }
 
+
 export class UpdateSettingsDto {
   @IsOptional()
   @IsString()
-  name?: string;
-
+  currency?: string;
+  @IsOptional()
+  @IsNumber()
+  taxRate?: number;
   @IsOptional()
   @IsString()
-  description?: string;
-
+  receiptTemplate?: string;
+  @IsOptional()
+  @IsString()
+  logoUrl?: string;
+  @IsOptional()
+  @IsString()
+  timezone?: string;
+  @IsOptional()
+  @IsString()
+  language?: string;
+  @IsOptional()
+  @IsString()
+  receiptFooter?: string;
   @IsOptional()
   @IsString()
   status?: string;

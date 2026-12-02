@@ -9,8 +9,9 @@ import {
   Req,
   Res,
   UseFilters,
+  UnauthorizedException,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiOkResponse, ApiCreatedResponse, ApiBadRequestResponse, ApiUnauthorizedResponse, ApiForbiddenResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiOkResponse, ApiCreatedResponse, ApiBadRequestResponse, ApiUnauthorizedResponse, ApiForbiddenResponse, ApiBody } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -58,10 +59,29 @@ export class AuthController {
   @UseGuards(LocalAuthGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Login with email and password' })
+  @ApiBody({ type: LoginDto })
   @ApiOkResponse({ description: 'Login successful, returns access and refresh tokens' })
   @ApiUnauthorizedResponse({ description: 'Invalid credentials' })
   async login(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const user = req.user as any;
+
+    // Users with MFA enabled must supply a valid TOTP/recovery code.
+    if (user.mfaEnabled) {
+      const mfaCode = (req.body as any)?.mfaCode as string | undefined;
+      if (!mfaCode) {
+        return {
+          status: 'error' as const,
+          message: 'Multi-factor authentication code required',
+          data: { requiresMfa: true },
+          meta: { requestId: (req as any).requestId, timestamp: new Date().toISOString() },
+        };
+      }
+
+      const verified = await this.authService.verifyLoginMfa(user.userId, mfaCode);
+      if (!verified) {
+        throw new UnauthorizedException('Invalid multi-factor authentication code');
+      }
+    }
 
     const tokens = await this.authService.generateTokens(user, {
       ipAddress: req.ip,
@@ -106,6 +126,7 @@ export class AuthController {
   @Public()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Refresh access token using refresh token cookie' })
+  @ApiBody({ type: RefreshTokenDto, required: false })
   @ApiOkResponse({ description: 'New access token issued' })
   @ApiUnauthorizedResponse({ description: 'Invalid or expired refresh token' })
   async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
@@ -156,6 +177,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Logout and invalidate refresh token' })
+  @ApiBody({ type: RefreshTokenDto, required: false })
   @ApiOkResponse({ description: 'Logged out successfully' })
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const refreshToken = req.cookies?.refresh_token || (req.body as any)?.refreshToken;

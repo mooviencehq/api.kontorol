@@ -10,7 +10,7 @@ import {
   UseInterceptors,
   UseFilters,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiBody } from '@nestjs/swagger';
 import { PaymentService } from './payment.service';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
@@ -27,6 +27,7 @@ export class PaymentController {
 
   @Post('initialize')
   @ApiOperation({ summary: 'Initialize a payment transaction' })
+  @ApiBody({ required: true, schema: { type: 'object', properties: { amount: { type: 'number' }, currency: { type: 'string' }, email: { type: 'string' }, reference: { type: 'string' } }, required: ['amount', 'email'], example: { amount: 5000, currency: 'NGN', email: 'user@example.com' } } })
   @ApiCreatedResponse({ description: 'Payment initialized' })
   @HttpCode(HttpStatus.CREATED)
   async initialize(@Body(ValidationPipe) body: any) {
@@ -44,6 +45,7 @@ export class PaymentController {
 
   @Post('webhook')
   @ApiOperation({ summary: 'Payment provider webhook' })
+  @ApiBody({ required: false, schema: { type: 'object', additionalProperties: true, example: { event: 'charge.success', data: { reference: 'abc123' } } } })
   @HttpCode(HttpStatus.OK)
   async webhook(@Body() body: any, @Headers('x-paystack-signature') signature?: string) {
     const raw = JSON.stringify(body);

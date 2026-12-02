@@ -43,6 +43,13 @@ src/
   modules/
     business/       # Business profile CQRS sample (commands/queries/events)
     product/        # Products & inventory CQRS (stock in/out/transfer/adjust/damaged/expired)
+    pos/ orders/ customers/ suppliers/ purchases/ finance/ cash-register/
+    online-store/ marketplace/ missed-sales/ reports/ settings/ team/
+    platform-admin/ dashboard/   # Business domain modules (CRUD + Swagger)
+  integrations/
+    payment/        # Adapter-based payments (Paystack default, Monnify stub)
+    email/          # Adapter-based email (Resend default, SMTP stub)
+    storage/        # Adapter-based file storage (Cloudinary default, Cloudflare stub)
 ```
 
 ### CQRS

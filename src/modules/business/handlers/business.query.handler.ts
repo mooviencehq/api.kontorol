@@ -2,7 +2,7 @@ import { QueryHandler, IQueryHandler } from '@nestjs/cqrs';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindManyOptions } from 'typeorm';
 import { GetBusinessQuery, GetBusinessResult } from '../queries/get-business.query';
-import { Tenant } from '../../../tenant/entities/tenant.entity';
+import { Tenant, Branch } from '../../../tenant/entities/tenant.entity';
 import { BusinessProfile } from '../entities/business-profile.entity';
 import { User } from '../../../auth/entities/user.entity';
 import { NotFoundException } from '@nestjs/common';
@@ -22,6 +22,9 @@ export class BusinessQueryHandler implements IQueryHandler<GetBusinessQuery, Get
 
     @InjectRepository(User)
     private userRepo: Repository<User>,
+
+    @InjectRepository(Branch)
+    private branchRepo: Repository<Branch>,
   ) {}
 
   async execute(query: GetBusinessQuery): Promise<GetBusinessResult> {
@@ -54,10 +57,8 @@ export class BusinessQueryHandler implements IQueryHandler<GetBusinessQuery, Get
       }
     }
 
-    // Count branches and users
-    // In production, use proper relations or count queries
-    const branchCount = 0; // placeholder - use relation count in production
-    const userCount = 0; // placeholder
+    const branchCount = await this.branchRepo.count({ where: { tenantId: tenant.id } });
+    const userCount = await this.userRepo.count({ where: { tenantId: tenant.id } });
 
     return {
       id: tenant.id,

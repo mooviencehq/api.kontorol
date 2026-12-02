@@ -1,0 +1,55 @@
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+
+@Entity('online_store_configs')
+export class OnlineStoreConfig {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+  @Column({ type: 'uuid', nullable: true })
+  tenantId?: string;
+  @Column({ type: 'uuid', nullable: true })
+  branchId?: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  storeName?: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  domain?: string;
+  @Column({ type: 'varchar', length: 255, nullable: true, default: 'NGN' })
+  currency?: string;
+  @Column({ type: 'json', nullable: true })
+  deliveryZones?: any;
+  @Column({ type: 'json', nullable: true })
+  paymentMethods?: any;
+  @Column({ default: 'active' })
+  status: string;
+  @CreateDateColumn()
+  createdAt: Date;
+  @UpdateDateColumn()
+  updatedAt: Date;
+}
+
+@Entity('online_products')
+export class OnlineProduct {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+  @Column({ type: 'uuid', nullable: true })
+  tenantId?: string;
+  @Column({ type: 'uuid', nullable: true })
+  branchId?: string;
+  @Column({ type: 'uuid', nullable: true })
+  productId?: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  productName?: string;
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true, default: 0 })
+  onlinePrice?: number;
+  @Column({ type: 'boolean', nullable: true, default: false })
+  isVisible?: boolean;
+  @Column({ type: 'boolean', nullable: true, default: false })
+  isPurchasable?: boolean;
+  @Column({ type: 'boolean', nullable: true, default: true })
+  stockSync?: boolean;
+  @Column({ default: 'active' })
+  status: string;
+  @CreateDateColumn()
+  createdAt: Date;
+  @UpdateDateColumn()
+  updatedAt: Date;
+}

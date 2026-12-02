@@ -1,28 +1,21 @@
+import { ListQueryDto } from '../../common/dto/list-query.dto';
 import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  UseInterceptors,
-  UseFilters,
-  ParseUUIDPipe,
-  HttpCode,
-  HttpStatus,
+  Controller, Get, Post, Put, Delete, Body, Param, Query,
+  UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiBody } from '@nestjs/swagger';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { BusinessRole } from '../../core/roles/roles.enum';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
-import { ValidationPipe } from '@nestjs/common';
 import { PlatformAdminService } from './platform-admin.service';
 import { CreatePlatformAdminDto, UpdatePlatformAdminDto } from './platform-admin.dto';
+
+interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
+
+const PLATFORM_ROLES = [BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT, BusinessRole.BILLING_ADMIN];
 
 @ApiTags('Platform admin')
 @ApiBearerAuth()
@@ -32,65 +25,113 @@ import { CreatePlatformAdminDto, UpdatePlatformAdminDto } from './platform-admin
 export class PlatformAdminController {
   constructor(private readonly service: PlatformAdminService) {}
 
-  @Post()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
-  @Permissions('users.create')
-  @ApiOperation({ summary: 'Create a new platform admin' })
-  @ApiCreatedResponse({ description: 'Platform admin created successfully' })
+  @Post('support-tickets')
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('support.manage', 'support.view')
+  @ApiOperation({ summary: 'Create support ticket' })
+  @ApiCreatedResponse({ description: 'Created' })
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body(ValidationPipe) dto: CreatePlatformAdminDto) {
-    const result = await this.service.create(dto);
-    return { status: 'success', message: 'Platform admin created successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  async createTicket(@Body(ValidationPipe) dto: CreatePlatformAdminDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.createTicket({ ...dto, createdBy: dto.createdBy || user.userId }, user.tenantId);
+    return { status: 'success', message: 'Support ticket created', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
-  @Get()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('users.view')
-  @ApiOperation({ summary: 'List platform admins' })
-  @ApiOkResponse({ description: 'Paginated list of platform admins' })
-  async list(@Query(ValidationPipe) query: any) {
-    const result = await this.service.findAll(query);
-    return { status: 'success', message: 'Platform admins retrieved successfully', data: result, meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } } };
+  @Get('support-tickets')
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('support.view')
+  @ApiOperation({ summary: 'List support tickets' })
+  @ApiOkResponse({ description: 'List' })
+  async listTickets(@Query(ValidationPipe) query: ListQueryDto) {
+    const result = await this.service.listTickets(query || {});
+    return {
+      status: 'success', message: 'Support tickets retrieved', data: result,
+      meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
+    };
+  }
+
+  @Put('support-tickets/:id')
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('support.manage')
+  @ApiOperation({ summary: 'Update support ticket' })
+  @HttpCode(HttpStatus.OK)
+  async updateTicket(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdatePlatformAdminDto) {
+    const result = await this.service.updateTicket(id, dto);
+    return { status: 'success', message: 'Support ticket updated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('tenants')
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('tenant.view', 'support.view')
+  @ApiOperation({ summary: 'List tenants' })
+  @HttpCode(HttpStatus.OK)
+  async listTenants(@Query(ValidationPipe) query: ListQueryDto) {
+    const result = await this.service.listTenants(query || {});
+    return {
+      status: 'success', message: 'Tenants retrieved', data: result,
+      meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
+    };
+  }
+
+  @Get('tenants/:id')
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('tenant.view', 'support.view')
+  @ApiOperation({ summary: 'Get tenant' })
+  @HttpCode(HttpStatus.OK)
+  async getTenant(@Param('id', ParseUUIDPipe) id: string) {
+    const result = await this.service.getTenant(id);
+    return { status: 'success', message: 'Tenant retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('tenants/:id/suspend')
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
+  @Permissions('support.suspend', 'support.manage')
+  @ApiOperation({ summary: 'Suspend tenant' })
+  @ApiBody({ schema: { type: 'object', properties: { reason: { type: 'string' } }, example: { reason: 'Non-payment' } }, required: false })
+  @HttpCode(HttpStatus.OK)
+  async suspendTenant(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any) {
+    const result = await this.service.suspendTenant(id, dto);
+    return { status: 'success', message: 'Tenant suspended', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('tenants/:id/activate')
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
+  @Permissions('support.manage')
+  @ApiOperation({ summary: 'Activate tenant' })
+  @ApiBody({ schema: { type: 'object', properties: { notes: { type: 'string' } }, example: { notes: 'Reactivated' } }, required: false })
+  @HttpCode(HttpStatus.OK)
+  async activateTenant(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any) {
+    const result = await this.service.activateTenant(id, dto);
+    return { status: 'success', message: 'Tenant activated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get('stats')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('users.view')
-  @ApiOperation({ summary: 'Platform admin statistics' })
-  @ApiOkResponse({ description: 'Platform admin stats' })
-  async stats() {
-    const result = await this.service.stats();
-    return { status: 'success', message: 'Platform admin stats retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('support.view', 'tenant.view')
+  @ApiOperation({ summary: 'Platform stats' })
+  @HttpCode(HttpStatus.OK)
+  async platformStats(@Query(ValidationPipe) query: ListQueryDto) {
+    const result = await this.service.platformStats(query || {});
+    return { status: 'success', message: 'Platform stats retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('users.view')
-  @ApiOperation({ summary: 'Get platform admin by id' })
-  @ApiOkResponse({ description: 'Platform admin found' })
-  @ApiNotFoundResponse({ description: 'Platform admin not found' })
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('support.view')
+  @ApiOperation({ summary: 'Get support ticket by id' })
+  @ApiOkResponse({ description: 'Found' })
+  @ApiNotFoundResponse({ description: 'Not found' })
   async findOne(@Param('id', ParseUUIDPipe) id: string) {
     const result = await this.service.findOne(id);
-    return { status: 'success', message: 'Platform admin retrieved successfully', data: result, meta: { timestamp: new Date().toISOString() } };
-  }
-
-  @Put(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
-  @Permissions('users.edit')
-  @ApiOperation({ summary: 'Update platform admin' })
-  @ApiOkResponse({ description: 'Platform admin updated successfully' })
-  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdatePlatformAdminDto) {
-    const result = await this.service.update(id, dto);
-    return { status: 'success', message: 'Platform admin updated successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+    return { status: 'success', message: 'Support ticket retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Delete(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
-  @Permissions('users.suspend')
-  @ApiOperation({ summary: 'Delete platform admin' })
+  @Roles(BusinessRole.PLATFORM_ADMIN)
+  @Permissions('support.manage')
+  @ApiOperation({ summary: 'Delete support ticket' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     await this.service.remove(id);
-    return { status: 'success', message: 'Platform admin deleted successfully', meta: { timestamp: new Date().toISOString() } };
+    return { status: 'success', message: 'Support ticket deleted', meta: { timestamp: new Date().toISOString() } };
   }
 }

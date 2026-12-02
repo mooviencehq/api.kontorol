@@ -6,7 +6,7 @@ import { BusinessService } from './business.service';
 import { BusinessCommandHandler } from './handlers/business.command.handler';
 import { BusinessQueryHandler } from './handlers/business.query.handler';
 import { BusinessProfile } from './entities/business-profile.entity';
-import { Tenant, AuditLog } from '../../tenant/entities/tenant.entity';
+import { Tenant, AuditLog, Branch } from '../../tenant/entities/tenant.entity';
 import { User } from '../../auth/entities/user.entity';
 import { CreateBusinessCommand } from './commands/create-business.command';
 import { GetBusinessQuery } from './queries/get-business.query';
@@ -14,7 +14,7 @@ import { GetBusinessQuery } from './queries/get-business.query';
 @Module({
   imports: [
     CqrsModule,
-    TypeOrmModule.forFeature([BusinessProfile, Tenant, AuditLog, User]),
+    TypeOrmModule.forFeature([BusinessProfile, Tenant, AuditLog, User, Branch]),
   ],
   controllers: [BusinessController],
   providers: [
