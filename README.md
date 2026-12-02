@@ -102,5 +102,5 @@ Errors are normalized by `AllExceptionsFilter`; a `requestId` is attached by
 
 ## Notes
 
-- `synchronize` is enabled outside production for convenience; use migrations in production.
+- `synchronize` is enabled outside production for convenience. Production applies registered TypeORM migrations at startup.
 - Auth uses in-memory stores for demonstration (replace with TypeORM repositories in production).
