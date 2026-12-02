@@ -57,35 +57,50 @@ export class AuthService {
       roles[0] === BusinessRole.BILLING_ADMIN;
 
     const userId = uuidv4();
-    let tenantId: string | undefined;
 
-    if (!isPlatformRole) {
-      const tenant = await this.createTenantForOwner(
-        userId,
-        dto.businessName || `${dto.firstName} ${dto.lastName}`,
-        dto.tenantSlug,
+    const user = await this.userRepo.manager.transaction(async (manager) => {
+      const users = manager.getRepository(User);
+      const tenants = manager.getRepository(Tenant);
+      const duplicate = await users.findOne({ where: { email } });
+      if (duplicate) {
+        throw new ConflictException('Email already registered');
+      }
+
+      const tenant = isPlatformRole
+        ? null
+        : await this.createTenantForOwner(
+            dto.businessName || `${dto.firstName} ${dto.lastName}`,
+            dto.tenantSlug,
+            email,
+            dto.plan,
+            tenants,
+          );
+
+      const user = users.create({
+        id: userId,
         email,
-        dto.plan,
-      );
-      tenantId = tenant.id;
-    }
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        passwordHash,
+        roles,
+        permissions: this.permissionService.getAllPermissionsForRoles(roles),
+        // Development keeps accounts usable without an inbox; production verifies.
+        emailVerified: this.configService.get('NODE_ENV') !== 'production',
+        mfaEnabled: false,
+        suspended: false,
+        tenantId: tenant?.id,
+      });
 
-    const user = this.userRepo.create({
-      id: userId,
-      email,
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-      passwordHash,
-      roles,
-      permissions: this.permissionService.getAllPermissionsForRoles(roles),
-      // Development keeps accounts usable without an inbox; production verifies.
-      emailVerified: this.configService.get('NODE_ENV') !== 'production',
-      mfaEnabled: false,
-      suspended: false,
-      tenantId,
+      await users.save(user);
+
+      if (tenant) {
+        await tenants.update(tenant.id, { ownerId: user.id });
+      }
+
+      return user;
     });
 
-    await this.userRepo.save(user);
+    const tenantId = user.tenantId;
 
     if (!user.emailVerified) {
       await this.issueOtp(email, 'email_verification');
@@ -95,11 +110,11 @@ export class AuthService {
   }
 
   private async createTenantForOwner(
-    ownerId: string,
     name: string,
     requestedSlug: string | undefined,
     email: string,
     plan?: string,
+    tenantRepo: Repository<Tenant> = this.tenantRepo,
   ): Promise<Tenant> {
     const baseSlug = (requestedSlug || name)
       .toLowerCase()
@@ -110,12 +125,12 @@ export class AuthService {
 
     let slug = baseSlug;
     let attempt = 0;
-    while (await this.tenantRepo.findOne({ where: { slug } })) {
+    while (await tenantRepo.findOne({ where: { slug } })) {
       attempt += 1;
       slug = `${baseSlug}-${attempt + 1}`;
     }
 
-    const tenant = this.tenantRepo.create({
+    const tenant = tenantRepo.create({
       id: uuidv4(),
       slug,
       name: name.slice(0, 255),
@@ -125,11 +140,11 @@ export class AuthService {
       active: true,
       trial: true,
       trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
-      ownerId,
+      ownerId: null,
       currency: 'NGN',
     });
 
-    return this.tenantRepo.save(tenant);
+    return tenantRepo.save(tenant);
   }
 
   // ─── Login ────────────────────────────────────────────────────────────
