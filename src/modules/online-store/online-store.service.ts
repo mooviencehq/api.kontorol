@@ -1,71 +1,149 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
-
-export interface OnlineStoreRecord {
-  id: string;
-  tenantId?: string;
-  branchId?: string;
-  name: string;
-  description?: string;
-  status: string;
-  createdAt: string;
-  updatedAt: string;
-}
+import { OnlineStoreConfig, OnlineProduct } from './entities';
+import { Product } from '../product/entities/product.entity';
+import {
+  OnlineStoreConfigDto, PublishProductDto, UnpublishProductDto, DeliveryZonesDto, OnlineProductsQueryDto,
+} from './online-store.dto';
 
 @Injectable()
 export class OnlineStoreService {
-  private store: OnlineStoreRecord[] = [];
+  constructor(
+    @InjectRepository(OnlineStoreConfig) private configRepo: Repository<OnlineStoreConfig>,
+    @InjectRepository(OnlineProduct) private onlineProductRepo: Repository<OnlineProduct>,
+    @InjectRepository(Product) private productRepo: Repository<Product>,
+  ) {}
 
-  async create(dto: any): Promise<OnlineStoreRecord> {
-    const now = new Date().toISOString();
-    const rec: OnlineStoreRecord = {
-      id: uuidv4(),
-      tenantId: dto.tenantId,
-      branchId: dto.branchId,
-      name: dto.name,
-      description: dto.description,
-      status: dto.status || 'active',
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.store.push(rec);
-    return rec;
+  async getConfig(tenantId?: string, branchId?: string): Promise<OnlineStoreConfig> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+
+    let config = await this.configRepo.findOne({ where: { tenantId, ...(branchId ? { branchId } : {}) } as any });
+    if (!config) {
+      config = this.configRepo.create({
+        id: uuidv4(),
+        tenantId,
+        branchId,
+        storeName: 'Online Store',
+        currency: 'NGN',
+        deliveryZones: [],
+        paymentMethods: ['card', 'transfer', 'cod'],
+        status: 'active',
+      });
+      config = await this.configRepo.save(config);
+    }
+    return config;
   }
 
-  async findAll(query: any = {}): Promise<{ items: OnlineStoreRecord[]; total: number; page: number; limit: number; totalPages: number }> {
+  async updateConfig(dto: OnlineStoreConfigDto, tenantId?: string, branchId?: string): Promise<OnlineStoreConfig> {
+    const config = await this.getConfig(tenantId, branchId);
+    Object.assign(config, dto);
+    return this.configRepo.save(config);
+  }
+
+  async listOnlineProducts(query: OnlineProductsQueryDto = {}, tenantId?: string): Promise<any> {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
-    let items = [...this.store];
-    if (query.tenantId) items = items.filter((i) => i.tenantId === query.tenantId);
-    if (query.search) items = items.filter((i) => i.name.toLowerCase().includes(String(query.search).toLowerCase()));
-    const total = items.length;
-    const start = (page - 1) * limit;
-    const paged = items.slice(start, start + limit);
-    return { items: paged, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
+
+    const qb = this.onlineProductRepo.createQueryBuilder('op').where('op.tenantId = :tenantId', { tenantId });
+    if (query.visibleOnly) qb.andWhere('op.isVisible = true');
+
+    const [items, total] = await qb
+      .orderBy('op.createdAt', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+
+    return { items, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
   }
 
-  async findOne(id: string): Promise<OnlineStoreRecord> {
-    const rec = this.store.find((i) => i.id === id);
-    if (!rec) throw new NotFoundException(`Online store ${id} not found`);
-    return rec;
+  async publish(dto: PublishProductDto, tenantId?: string, branchId?: string): Promise<any> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+
+    const product = await this.productRepo.findOne({ where: { id: dto.productId, tenantId } as any });
+    if (!product) throw new NotFoundException(`Product ${dto.productId} not found`);
+
+    let onlineProduct = await this.onlineProductRepo.findOne({
+      where: { tenantId, productId: dto.productId } as any,
+    });
+
+    const isVisible = dto.isVisible ?? true;
+    const isPurchasable = dto.isPurchasable ?? true;
+    const onlinePrice = Number(dto.onlinePrice ?? product.sellingPrice ?? 0);
+
+    if (onlineProduct) {
+      onlineProduct.productName = product.name;
+      onlineProduct.onlinePrice = onlinePrice;
+      onlineProduct.isVisible = isVisible;
+      onlineProduct.isPurchasable = isPurchasable;
+      onlineProduct.stockSync = dto.stockSync ?? onlineProduct.stockSync ?? true;
+      await this.onlineProductRepo.save(onlineProduct);
+    } else {
+      onlineProduct = this.onlineProductRepo.create({
+        id: uuidv4(),
+        tenantId,
+        branchId,
+        productId: product.id,
+        productName: product.name,
+        onlinePrice,
+        isVisible,
+        isPurchasable,
+        stockSync: dto.stockSync ?? true,
+        status: 'active',
+      });
+      await this.onlineProductRepo.save(onlineProduct);
+    }
+
+    product.isOnlineVisible = isVisible;
+    product.isOnlinePurchasable = isPurchasable;
+    await this.productRepo.save(product);
+
+    return { product, onlineProduct };
   }
 
-  async update(id: string, dto: any): Promise<OnlineStoreRecord> {
-    const rec = await this.findOne(id);
-    if (dto.name !== undefined) rec.name = dto.name;
-    if (dto.description !== undefined) rec.description = dto.description;
-    if (dto.status !== undefined) rec.status = dto.status;
-    rec.updatedAt = new Date().toISOString();
-    return rec;
+  async unpublish(dto: UnpublishProductDto, tenantId?: string): Promise<any> {
+    const onlineProduct = await this.onlineProductRepo.findOne({
+      where: { tenantId, productId: dto.productId } as any,
+    });
+    if (!onlineProduct) throw new NotFoundException(`Online product for ${dto.productId} not found`);
+
+    onlineProduct.isVisible = false;
+    onlineProduct.isPurchasable = false;
+    await this.onlineProductRepo.save(onlineProduct);
+
+    const product = await this.productRepo.findOne({ where: { id: dto.productId, tenantId } as any });
+    if (product) {
+      product.isOnlineVisible = false;
+      product.isOnlinePurchasable = false;
+      await this.productRepo.save(product);
+    }
+
+    return { product, onlineProduct };
   }
 
-  async remove(id: string): Promise<void> {
-    const idx = this.store.findIndex((i) => i.id === id);
-    if (idx === -1) throw new NotFoundException(`Online store ${id} not found`);
-    this.store.splice(idx, 1);
+  async setDeliveryZones(dto: DeliveryZonesDto, tenantId?: string, branchId?: string): Promise<OnlineStoreConfig> {
+    const config = await this.getConfig(tenantId, branchId);
+    config.deliveryZones = dto.zones;
+    return this.configRepo.save(config);
   }
 
-  async stats(): Promise<any> {
-    return { total: this.store.length, active: this.store.filter((i) => i.status === 'active').length };
+  async findOne(id: string, tenantId?: string): Promise<any> {
+    const onlineProduct = await this.onlineProductRepo.findOne({ where: { id, tenantId } as any });
+    if (!onlineProduct) throw new NotFoundException(`Online product ${id} not found`);
+    return onlineProduct;
+  }
+
+  async update(id: string, dto: any, tenantId?: string): Promise<OnlineProduct> {
+    const onlineProduct = await this.onlineProductRepo.findOne({ where: { id, tenantId } as any });
+    if (!onlineProduct) throw new NotFoundException(`Online product ${id} not found`);
+    Object.assign(onlineProduct, dto);
+    return this.onlineProductRepo.save(onlineProduct);
+  }
+
+  async remove(id: string, tenantId?: string): Promise<void> {
+    const onlineProduct = await this.onlineProductRepo.findOne({ where: { id, tenantId } as any });
+    if (!onlineProduct) throw new NotFoundException(`Online product ${id} not found`);
+    await this.onlineProductRepo.remove(onlineProduct);
   }
 }

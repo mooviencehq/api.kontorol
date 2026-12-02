@@ -1,28 +1,24 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  UseInterceptors,
-  UseFilters,
-  ParseUUIDPipe,
-  HttpCode,
-  HttpStatus,
+  Controller, Get, Post, Put, Delete, Body, Param, Query,
+  UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse } from '@nestjs/swagger';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { BusinessRole } from '../../core/roles/roles.enum';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
-import { ValidationPipe } from '@nestjs/common';
 import { CustomersService } from './customers.service';
-import { CreateCustomersDto, UpdateCustomersDto } from './customers.dto';
+import {
+  CreateCustomersDto, UpdateCustomersDto, AdjustCreditDto, CustomersQueryDto,
+} from './customers.dto';
+
+interface AuthUser {
+  userId: string;
+  tenantId?: string;
+  branchId?: string;
+}
 
 @ApiTags('Customers')
 @ApiBearerAuth()
@@ -33,64 +29,76 @@ export class CustomersController {
   constructor(private readonly service: CustomersService) {}
 
   @Post()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.SALES_REPRESENTATIVE)
   @Permissions('customers.create')
-  @ApiOperation({ summary: 'Create a new customers' })
-  @ApiCreatedResponse({ description: 'Customers created successfully' })
+  @ApiOperation({ summary: 'Create a customer' })
+  @ApiCreatedResponse({ description: 'Created' })
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body(ValidationPipe) dto: CreateCustomersDto) {
-    const result = await this.service.create(dto);
-    return { status: 'success', message: 'Customers created successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  async create(@Body(ValidationPipe) dto: CreateCustomersDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.create(dto, user.tenantId, user.branchId);
+    return { status: 'success', message: 'Customer created', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.SALES_REPRESENTATIVE, BusinessRole.AUDITOR)
   @Permissions('customers.view')
-  @ApiOperation({ summary: 'List customerss' })
-  @ApiOkResponse({ description: 'Paginated list of customerss' })
-  async list(@Query(ValidationPipe) query: any) {
-    const result = await this.service.findAll(query);
-    return { status: 'success', message: 'Customerss retrieved successfully', data: result, meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } } };
+  @ApiOperation({ summary: 'List customers' })
+  @ApiOkResponse({ description: 'Paginated customers' })
+  async list(@Query(ValidationPipe) query: CustomersQueryDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.findAll(query, user.tenantId);
+    return {
+      status: 'success', message: 'Customers retrieved', data: result,
+      meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
+    };
   }
 
-  @Get('stats')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('customers.view')
-  @ApiOperation({ summary: 'Customers statistics' })
-  @ApiOkResponse({ description: 'Customers stats' })
-  async stats() {
-    const result = await this.service.stats();
-    return { status: 'success', message: 'Customers stats retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  @Get(':id/statement')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT, BusinessRole.SALES_REPRESENTATIVE, BusinessRole.AUDITOR)
+  @Permissions('customers.statements')
+  @ApiOperation({ summary: 'Customer statement with ledger and orders' })
+  @ApiOkResponse({ description: 'Statement' })
+  async statement(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.getStatement(id, user.tenantId);
+    return { status: 'success', message: 'Statement generated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/adjust-credit')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT)
+  @Permissions('customers.credit')
+  @ApiOperation({ summary: 'Apply a credit movement to a customer' })
+  @HttpCode(HttpStatus.OK)
+  async adjustCredit(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: AdjustCreditDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.adjustCredit(id, dto, user.tenantId, user.userId);
+    return { status: 'success', message: 'Credit adjusted', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.SALES_REPRESENTATIVE, BusinessRole.AUDITOR)
   @Permissions('customers.view')
-  @ApiOperation({ summary: 'Get customers by id' })
-  @ApiOkResponse({ description: 'Customers found' })
-  @ApiNotFoundResponse({ description: 'Customers not found' })
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const result = await this.service.findOne(id);
-    return { status: 'success', message: 'Customers retrieved successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  @ApiOperation({ summary: 'Get a customer' })
+  @ApiOkResponse({ description: 'Customer' })
+  @ApiNotFoundResponse({ description: 'Not found' })
+  async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.findOne(id, user.tenantId);
+    return { status: 'success', message: 'Customer retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Put(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.SALES_REPRESENTATIVE)
   @Permissions('customers.edit')
-  @ApiOperation({ summary: 'Update customers' })
-  @ApiOkResponse({ description: 'Customers updated successfully' })
-  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateCustomersDto) {
-    const result = await this.service.update(id, dto);
-    return { status: 'success', message: 'Customers updated successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  @ApiOperation({ summary: 'Update a customer' })
+  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateCustomersDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.update(id, dto, user.tenantId);
+    return { status: 'success', message: 'Customer updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Delete(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Roles(BusinessRole.BUSINESS_OWNER)
   @Permissions('customers.delete')
-  @ApiOperation({ summary: 'Delete customers' })
+  @ApiOperation({ summary: 'Delete a customer' })
   @HttpCode(HttpStatus.NO_CONTENT)
-  async remove(@Param('id', ParseUUIDPipe) id: string) {
-    await this.service.remove(id);
-    return { status: 'success', message: 'Customers deleted successfully', meta: { timestamp: new Date().toISOString() } };
+  async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    await this.service.remove(id, user.tenantId);
+    return { status: 'success', message: 'Customer deleted', meta: { timestamp: new Date().toISOString() } };
   }
 }

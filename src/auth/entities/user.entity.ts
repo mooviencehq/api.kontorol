@@ -37,10 +37,10 @@ export class User {
   @Column({ type: 'varchar', length: 255, select: false })
   passwordHash: string;
 
-  @Column({ type: 'varchar', length: 20, enum: BusinessRole, default: BusinessRole.BUSINESS_OWNER })
+  @Column({ type: 'simple-array', default: BusinessRole.BUSINESS_OWNER })
   roles: BusinessRole[];
 
-  @Column({ type: 'text', nullable: true })
+  @Column({ type: 'simple-array', nullable: true })
   permissions: string[];
 
   @Column({ type: 'boolean', default: false })
@@ -52,13 +52,13 @@ export class User {
   @Column({ type: 'varchar', length: 255, nullable: true })
   mfaSecret: string;
 
-  @Column({ type: 'varchar', length: 255, nullable: true })
-  mfaRecoveryCodes: string;
+  @Column({ type: 'simple-array', nullable: true })
+  mfaRecoveryCodes: string[];
 
   @Column({ type: 'boolean', default: false })
   suspended: boolean = false;
 
-  @Column({ type: 'varchar', length: 100, nullable: true })
+  @Column({ type: 'varchar', length: 255, nullable: true })
   avatarUrl: string;
 
   @Column({ type: 'varchar', length: 50, nullable: true })
@@ -96,7 +96,6 @@ export class User {
 
 /**
  * Refresh token entity for tracking active sessions.
- * In production, consider using Redis or a dedicated store.
  */
 @Entity('refresh_tokens')
 @Index('idx_refresh_tokens_user', ['userId'])
@@ -112,9 +111,11 @@ export class RefreshToken {
   @JoinColumn({ name: 'userId' })
   user: User;
 
+  /** SHA-256 of the raw token, used for constant-time lookup. */
   @Column({ type: 'varchar', length: 255, unique: true })
   token: string;
 
+  /** bcrypt hash of the raw token. */
   @Column({ type: 'varchar', length: 255 })
   hashedToken: string;
 
@@ -134,31 +135,32 @@ export class RefreshToken {
   createdAt: Date;
 }
 
-// Helper to convert DB row to entity
-export function mapUserFromDatabase(row: Record<string, any>): User {
-  return {
-    id: row.id,
-    email: row.email,
-    firstName: row.firstName,
-    lastName: row.lastName,
-    passwordHash: row.passwordHash,
-    roles: row.roles || [],
-    permissions: row.permissions ? JSON.parse(row.permissions) : [],
-    emailVerified: row.emailVerified,
-    mfaEnabled: row.mfaEnabled,
-    mfaSecret: row.mfaSecret,
-    mfaRecoveryCodes: row.mfaRecoveryCodes,
-    suspended: row.suspended,
-    avatarUrl: row.avatarUrl,
-    phone: row.phone,
-    metadata: row.metadata,
-    tenantId: row.tenantId,
-    tenant: row.tenant ? JSON.parse(row.tenant) : undefined,
-    refreshTokens: row.refreshTokens?.map((rt: any) => JSON.parse(rt)) || [],
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    lastLoginAt: row.lastLoginAt,
-    lastLoginIp: row.lastLoginIp,
-    lastLoginDevice: row.lastLoginDevice,
-  };
+/**
+ * One-time codes (password reset, email verification).
+ * Rows are single-use and expire; the plain code is only ever emailed to the user.
+ */
+@Entity('verification_codes')
+@Index('idx_verification_code', ['code'])
+@Index('idx_verification_email_purpose', ['email', 'purpose'])
+export class VerificationCode {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'varchar', length: 255 })
+  email: string;
+
+  @Column({ type: 'varchar', length: 50 })
+  purpose: 'password_reset' | 'email_verification';
+
+  @Column({ type: 'varchar', length: 10 })
+  code: string;
+
+  @Column({ type: 'timestamp' })
+  expiresAt: Date;
+
+  @Column({ type: 'timestamp', nullable: true })
+  consumedAt: Date;
+
+  @CreateDateColumn({ type: 'timestamp' })
+  createdAt: Date;
 }

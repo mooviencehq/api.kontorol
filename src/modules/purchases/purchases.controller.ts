@@ -1,28 +1,20 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  UseInterceptors,
-  UseFilters,
-  ParseUUIDPipe,
-  HttpCode,
-  HttpStatus,
+  Controller, Get, Post, Put, Delete, Body, Param, Query,
+  UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiBody } from '@nestjs/swagger';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { BusinessRole } from '../../core/roles/roles.enum';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
-import { ValidationPipe } from '@nestjs/common';
 import { PurchasesService } from './purchases.service';
-import { CreatePurchasesDto, UpdatePurchasesDto } from './purchases.dto';
+import {
+  CreatePurchasesDto, UpdatePurchasesDto, ReceivePurchaseDto, PurchasesQueryDto,
+} from './purchases.dto';
+
+interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
 
 @ApiTags('Purchasing')
 @ApiBearerAuth()
@@ -33,64 +25,99 @@ export class PurchasesController {
   constructor(private readonly service: PurchasesService) {}
 
   @Post()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.PROCUREMENT_OFFICER)
   @Permissions('purchases.create')
-  @ApiOperation({ summary: 'Create a new purchasing' })
-  @ApiCreatedResponse({ description: 'Purchasing created successfully' })
+  @ApiOperation({ summary: 'Create a purchase order' })
+  @ApiCreatedResponse({ description: 'Created' })
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body(ValidationPipe) dto: CreatePurchasesDto) {
-    const result = await this.service.create(dto);
-    return { status: 'success', message: 'Purchasing created successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  async create(@Body(ValidationPipe) dto: CreatePurchasesDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.create(dto, user.tenantId, user.branchId, user.userId);
+    return { status: 'success', message: 'Purchase order created', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('purchases.view')
-  @ApiOperation({ summary: 'List purchasings' })
-  @ApiOkResponse({ description: 'Paginated list of purchasings' })
-  async list(@Query(ValidationPipe) query: any) {
-    const result = await this.service.findAll(query);
-    return { status: 'success', message: 'Purchasings retrieved successfully', data: result, meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } } };
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.PROCUREMENT_OFFICER, BusinessRole.INVENTORY_OFFICER, BusinessRole.AUDITOR)
+  @Permissions('purchases.view', 'purchases.history')
+  @ApiOperation({ summary: 'List purchase orders' })
+  @ApiOkResponse({ description: 'Paginated purchase orders' })
+  async list(@Query(ValidationPipe) query: PurchasesQueryDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.findAll(query, user.tenantId);
+    return {
+      status: 'success', message: 'Purchase orders retrieved', data: result,
+      meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
+    };
   }
 
-  @Get('stats')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('purchases.view')
-  @ApiOperation({ summary: 'Purchasing statistics' })
-  @ApiOkResponse({ description: 'Purchasing stats' })
-  async stats() {
-    const result = await this.service.stats();
-    return { status: 'success', message: 'Purchasing stats retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  @Post(':id/approve')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('purchases.approve')
+  @ApiOperation({ summary: 'Approve a purchase order' })
+  @ApiBody({ schema: { type: 'object', properties: { notes: { type: 'string' } }, example: { notes: 'Approved' } }, required: false })
+  @HttpCode(HttpStatus.OK)
+  async approve(@Param('id', ParseUUIDPipe) id: string, @Body() dto: any, @CurrentUser() user: AuthUser) {
+    const result = await this.service.approve(id, dto, user.tenantId);
+    return { status: 'success', message: 'Purchase order approved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/receive')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.PROCUREMENT_OFFICER, BusinessRole.INVENTORY_OFFICER)
+  @Permissions('purchases.receive')
+  @ApiOperation({ summary: 'Receive goods (moves stock and updates supplier balance)' })
+  @HttpCode(HttpStatus.OK)
+  async receive(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: ReceivePurchaseDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.receive(id, dto, user.tenantId, user.userId);
+    return { status: 'success', message: 'Goods received', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/cancel')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('purchases.edit')
+  @ApiOperation({ summary: 'Cancel a purchase order' })
+  @ApiBody({ schema: { type: 'object', properties: { reason: { type: 'string' } }, example: { reason: 'Supplier delay' } }, required: false })
+  @HttpCode(HttpStatus.OK)
+  async cancel(@Param('id', ParseUUIDPipe) id: string, @Body() dto: any, @CurrentUser() user: AuthUser) {
+    const result = await this.service.cancel(id, dto, user.tenantId);
+    return { status: 'success', message: 'Purchase order cancelled', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/return')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('purchases.return')
+  @ApiOperation({ summary: 'Return received goods' })
+  @ApiBody({ schema: { type: 'object', properties: { notes: { type: 'string' } }, example: { notes: 'Damaged goods' } }, required: false })
+  @HttpCode(HttpStatus.OK)
+  async returnGoods(@Param('id', ParseUUIDPipe) id: string, @Body() dto: any, @CurrentUser() user: AuthUser) {
+    const result = await this.service.returnGoods(id, dto, user.tenantId, user.userId);
+    return { status: 'success', message: 'Goods returned', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.PROCUREMENT_OFFICER, BusinessRole.INVENTORY_OFFICER, BusinessRole.AUDITOR)
   @Permissions('purchases.view')
-  @ApiOperation({ summary: 'Get purchasing by id' })
-  @ApiOkResponse({ description: 'Purchasing found' })
-  @ApiNotFoundResponse({ description: 'Purchasing not found' })
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const result = await this.service.findOne(id);
-    return { status: 'success', message: 'Purchasing retrieved successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  @ApiOperation({ summary: 'Get a purchase order with items' })
+  @ApiOkResponse({ description: 'Purchase order' })
+  @ApiNotFoundResponse({ description: 'Not found' })
+  async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.findOne(id, user.tenantId);
+    return { status: 'success', message: 'Purchase order retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Put(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.PROCUREMENT_OFFICER)
   @Permissions('purchases.edit')
-  @ApiOperation({ summary: 'Update purchasing' })
-  @ApiOkResponse({ description: 'Purchasing updated successfully' })
-  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdatePurchasesDto) {
-    const result = await this.service.update(id, dto);
-    return { status: 'success', message: 'Purchasing updated successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  @ApiOperation({ summary: 'Update a purchase order' })
+  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdatePurchasesDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.update(id, dto, user.tenantId);
+    return { status: 'success', message: 'Purchase order updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Delete(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Roles(BusinessRole.BUSINESS_OWNER)
   @Permissions('purchases.edit')
-  @ApiOperation({ summary: 'Delete purchasing' })
+  @ApiOperation({ summary: 'Delete a purchase order' })
   @HttpCode(HttpStatus.NO_CONTENT)
-  async remove(@Param('id', ParseUUIDPipe) id: string) {
-    await this.service.remove(id);
-    return { status: 'success', message: 'Purchasing deleted successfully', meta: { timestamp: new Date().toISOString() } };
+  async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    await this.service.remove(id, user.tenantId);
+    return { status: 'success', message: 'Purchase order deleted', meta: { timestamp: new Date().toISOString() } };
   }
 }

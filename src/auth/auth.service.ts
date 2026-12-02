@@ -1,82 +1,163 @@
-import { Injectable, UnauthorizedException, ConflictException, BadRequestException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import {
+  Injectable,
+  UnauthorizedException,
+  ConflictException,
+  BadRequestException,
+  NotFoundException,
+  Logger,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
+import { Repository, LessThan } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { RegisterDto } from './dto/auth.dto';
 import { BusinessRole } from '../core/roles/roles.enum';
+import { User, VerificationCode } from './entities/user.entity';
+import { Tenant } from '../tenant/entities/tenant.entity';
+import { TokensService } from './tokens.service';
+import { EmailService } from '../integrations/email/email.service';
+import { PermissionService } from '../core/permissions/permission.service';
+import { generateTotpSecret, verifyTotp, buildOtpAuthUri } from './totp';
+
+const OTP_TTL_MINUTES = 10;
+const OTP_LENGTH = 6;
 
 @Injectable()
 export class AuthService {
-  private users: Map<string, any> =
-    (global as any).__authUsers || ((global as any).__authUsers = new Map<string, any>());
-  private refreshTokenStore = new Map<string, any>();
-  private passwordResetOtp = new Map<string, any>();
-  private emailVerificationOtp = new Map<string, any>();
+  private readonly logger = new Logger(AuthService.name);
 
   constructor(
-    private jwtService: JwtService,
+    @InjectRepository(User)
+    private userRepo: Repository<User>,
+    @InjectRepository(VerificationCode)
+    private verificationRepo: Repository<VerificationCode>,
+    @InjectRepository(Tenant)
+    private tenantRepo: Repository<Tenant>,
+    private tokensService: TokensService,
+    private emailService: EmailService,
     private configService: ConfigService,
+    private permissionService: PermissionService,
   ) {}
 
+  // ─── Registration ─────────────────────────────────────────────────────
+
   async register(dto: RegisterDto) {
-    const existing = Array.from(this.users.values()).find(u => u.email === dto.email);
+    const email = dto.email.toLowerCase().trim();
+    const existing = await this.userRepo.findOne({ where: { email } });
     if (existing) {
       throw new ConflictException('Email already registered');
     }
 
-    const userId = uuidv4();
     const passwordHash = await bcrypt.hash(dto.password, 12);
-    const isPlatformAdmin = dto.role === BusinessRole.PLATFORM_ADMIN;
-    const tenantId = isPlatformAdmin ? undefined : uuidv4();
+    const roles = [dto.role || BusinessRole.BUSINESS_OWNER];
+    const isPlatformRole =
+      roles[0] === BusinessRole.PLATFORM_ADMIN ||
+      roles[0] === BusinessRole.SUPPORT_AGENT ||
+      roles[0] === BusinessRole.BILLING_ADMIN;
 
-    const user: any = {
+    const userId = uuidv4();
+    let tenantId: string | undefined;
+
+    if (!isPlatformRole) {
+      const tenant = await this.createTenantForOwner(
+        userId,
+        dto.businessName || `${dto.firstName} ${dto.lastName}`,
+        dto.tenantSlug,
+        email,
+        dto.plan,
+      );
+      tenantId = tenant.id;
+    }
+
+    const user = this.userRepo.create({
       id: userId,
-      email: dto.email,
+      email,
       firstName: dto.firstName,
       lastName: dto.lastName,
       passwordHash,
-      roles: [dto.role || BusinessRole.BUSINESS_OWNER],
-      permissions: [],
+      roles,
+      permissions: this.permissionService.getAllPermissionsForRoles(roles),
+      // Development keeps accounts usable without an inbox; production verifies.
       emailVerified: this.configService.get('NODE_ENV') !== 'production',
       mfaEnabled: false,
-      mfaSecret: null,
-      mfaRecoveryCodes: null,
       suspended: false,
-      avatarUrl: null,
-      phone: null,
-      metadata: null,
-      tenantId: tenantId || undefined,
-      tenant: tenantId ? { id: tenantId, slug: dto.tenantSlug || `tenant-${Date.now()}`, name: dto.businessName || 'My Business' } : undefined,
-      refreshTokens: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      lastLoginAt: null,
-      lastLoginIp: null,
-      lastLoginDevice: null,
-    };
+      tenantId,
+    });
 
-    user.permissions = this.buildPermissions(user.roles);
-    this.users.set(userId, user);
+    await this.userRepo.save(user);
 
-    return { userId, email: user.email };
+    if (!user.emailVerified) {
+      await this.issueOtp(email, 'email_verification');
+    }
+
+    return { userId: user.id, email: user.email, tenantId };
   }
 
+  private async createTenantForOwner(
+    ownerId: string,
+    name: string,
+    requestedSlug: string | undefined,
+    email: string,
+    plan?: string,
+  ): Promise<Tenant> {
+    const baseSlug = (requestedSlug || name)
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 50) || 'business';
+
+    let slug = baseSlug;
+    let attempt = 0;
+    while (await this.tenantRepo.findOne({ where: { slug } })) {
+      attempt += 1;
+      slug = `${baseSlug}-${attempt + 1}`;
+    }
+
+    const tenant = this.tenantRepo.create({
+      id: uuidv4(),
+      slug,
+      name: name.slice(0, 255),
+      email,
+      plan: plan || 'Starter',
+      status: 'Trial',
+      active: true,
+      trial: true,
+      trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+      ownerId,
+      currency: 'NGN',
+    });
+
+    return this.tenantRepo.save(tenant);
+  }
+
+  // ─── Login ────────────────────────────────────────────────────────────
+
   async validateUser(email: string, password: string) {
-    const user = Array.from(this.users.values()).find(u => u.email === email);
+    const user = await this.userRepo
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .leftJoinAndSelect('user.tenant', 'tenant')
+      .where('LOWER(user.email) = LOWER(:email)', { email })
+      .getOne();
+
     if (!user) return null;
+    if (!user.passwordHash) return null;
 
     const isValid = await bcrypt.compare(password, user.passwordHash);
     if (!isValid) return null;
+    if (user.suspended) {
+      throw new UnauthorizedException('Account suspended');
+    }
 
-    user.lastLoginAt = new Date();
     return {
       userId: user.id,
       email: user.email,
       firstName: user.firstName,
       lastName: user.lastName,
       roles: user.roles,
-      permissions: user.permissions,
+      permissions: user.permissions || [],
       tenantId: user.tenantId,
       tenantSlug: user.tenant?.slug,
       businessName: user.tenant?.name,
@@ -84,186 +165,272 @@ export class AuthService {
     };
   }
 
-  async generateTokens(user: any, deviceInfo?: { ipAddress?: string; userAgent?: string }) {
-    const accessPayload = {
-      sub: user.userId,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      roles: user.roles,
-      permissions: user.permissions,
-      tenantId: user.tenantId,
-      tenantSlug: user.tenantSlug,
-      businessName: user.businessName,
-      mfaEnabled: user.mfaEnabled,
-    };
-
-    const accessToken = this.jwtService.sign(accessPayload, { expiresIn: '15m' });
-    const refreshToken = uuidv4();
-
-    this.refreshTokenStore.set(refreshToken, {
-      userId: user.userId,
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      deviceInfo,
+  /**
+   * Record a successful login and issue an access/refresh token pair.
+   */
+  async generateTokens(
+    identity: { userId: string },
+    deviceInfo?: { ipAddress?: string; userAgent?: string },
+  ) {
+    const user = await this.userRepo.findOne({
+      where: { id: identity.userId },
+      relations: ['tenant'],
     });
 
-    return { accessToken, refreshToken, expiresIn: 900 };
+    if (!user) {
+      throw new UnauthorizedException('User no longer exists');
+    }
+    if (user.suspended) {
+      throw new UnauthorizedException('Account suspended');
+    }
+
+    user.lastLoginAt = new Date();
+    user.lastLoginIp = deviceInfo?.ipAddress;
+    user.lastLoginDevice = deviceInfo?.userAgent;
+    await this.userRepo.update(user.id, {
+      lastLoginAt: user.lastLoginAt,
+      lastLoginIp: user.lastLoginIp,
+      lastLoginDevice: user.lastLoginDevice,
+    });
+
+    return this.tokensService.generateTokens(user, deviceInfo);
+  }
+
+  /** Verify a TOTP code for a user who has MFA enabled. */
+  async verifyLoginMfa(userId: string, code: string): Promise<boolean> {
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user || !user.mfaEnabled || !user.mfaSecret) return false;
+
+    if (verifyTotp(user.mfaSecret, code)) return true;
+
+    const recoveryCodes = user.mfaRecoveryCodes || [];
+    if (recoveryCodes.includes(code)) {
+      await this.userRepo.update(user.id, {
+        mfaRecoveryCodes: recoveryCodes.filter((c) => c !== code),
+      });
+      return true;
+    }
+
+    return false;
   }
 
   async refreshTokens(refreshToken: string) {
-    const record = this.refreshTokenStore.get(refreshToken);
-    if (!record || record.expiresAt < new Date()) {
-      this.refreshTokenStore.delete(refreshToken);
-      return null;
-    }
-
-    const user = this.users.get(record.userId);
-    if (!user) return null;
-
-    return this.generateTokens({
-      userId: user.id, email: user.email,
-      firstName: user.firstName, lastName: user.lastName,
-      roles: user.roles, permissions: user.permissions,
-      tenantId: user.tenantId, tenantSlug: user.tenant?.slug,
-      businessName: user.tenant?.name, mfaEnabled: user.mfaEnabled,
-    });
+    await this.tokensService.pruneExpired();
+    return this.tokensService.rotateRefreshToken(refreshToken);
   }
 
   async revokeRefreshToken(refreshToken: string) {
-    return this.refreshTokenStore.delete(refreshToken);
+    return this.tokensService.revokeRefreshToken(refreshToken);
   }
 
-  async requestPasswordReset(email: string) {
-    const user = Array.from(this.users.values()).find(u => u.email === email);
-    if (!user) {
-      return { message: 'If the email exists, a reset code has been sent.' };
-    }
+  async invalidateAllSessions(userId: string) {
+    return this.tokensService.revokeUserTokens(userId);
+  }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    this.passwordResetOtp.set(email, { otp, expiresAt: new Date(Date.now() + 10 * 60 * 1000) });
-    console.log(`[Password Reset] OTP for ${email}: ${otp}`);
-    return { message: 'If the email exists, a reset code has been sent.' };
+  // ─── Password reset ───────────────────────────────────────────────────
+
+  async requestPasswordReset(email: string) {
+    const message = 'If the email exists, a reset code has been sent.';
+    const user = await this.userRepo.findOne({ where: { email: email.toLowerCase().trim() } });
+    if (!user) return { message };
+
+    await this.issueOtp(user.email, 'password_reset');
+    return { message };
   }
 
   async resetPassword(otp: string, newPassword: string) {
-    let email: string | undefined;
-    for (const [key, value] of this.passwordResetOtp.entries()) {
-      if (value.otp === otp && value.expiresAt > new Date()) {
-        email = key;
-        this.passwordResetOtp.delete(key);
-        break;
-      }
-    }
-    if (!email) return false;
+    const code = await this.consumeOtp(otp, 'password_reset');
+    if (!code) return false;
 
-    const user = Array.from(this.users.values()).find(u => u.email === email);
+    const user = await this.userRepo.findOne({ where: { email: code.email } });
     if (!user) return false;
 
     user.passwordHash = await bcrypt.hash(newPassword, 12);
-    this.users.set(user.id, user);
+    await this.userRepo.update(user.id, { passwordHash: user.passwordHash });
+
+    // A password reset invalidates every existing session.
+    await this.tokensService.revokeUserTokens(user.id);
     return true;
   }
 
   async changePassword(userId: string, currentPassword: string, newPassword: string) {
-    const user = this.users.get(userId);
+    const user = await this.userRepo
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('user.id = :userId', { userId })
+      .getOne();
+
     if (!user) return false;
 
     const isValid = await bcrypt.compare(currentPassword, user.passwordHash);
     if (!isValid) return false;
 
-    user.passwordHash = await bcrypt.hash(newPassword, 12);
-    this.users.set(userId, user);
+    await this.userRepo.update(userId, { passwordHash: await bcrypt.hash(newPassword, 12) });
+    await this.tokensService.revokeUserTokens(userId);
     return true;
   }
 
-  async enableMfa(userId: string, code: string) {
-    if (code.length !== 6 || !/^\d+$/.test(code)) return null;
+  // ─── MFA ──────────────────────────────────────────────────────────────
 
-    const user = this.users.get(userId);
+  /**
+   * Two-step enrollment: the first call issues a secret + recovery codes and
+   * returns `requiresVerification`. The second call (same DTO, with a code from
+   * the authenticator app) confirms the secret and turns MFA on.
+   */
+  async enableMfa(userId: string, code = '') {
+    const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) return null;
+    if (user.mfaEnabled) {
+      throw new ConflictException('MFA is already enabled');
+    }
+    if (user.suspended) {
+      throw new UnauthorizedException('Account suspended');
+    }
 
-    const mfaSecret = uuidv4().replace(/-/g, '').substring(0, 16).toUpperCase();
-    user.mfaEnabled = true;
-    user.mfaSecret = mfaSecret;
-    this.users.set(userId, user);
+    // Confirmation step
+    if (user.mfaSecret) {
+      if (!verifyTotp(user.mfaSecret, code)) return null;
+
+      const recoveryCodes = user.mfaRecoveryCodes || [];
+      await this.userRepo.update(user.id, { mfaEnabled: true, mfaRecoveryCodes: recoveryCodes });
+      return { enabled: true, secret: user.mfaSecret, recoveryCodes };
+    }
+
+    // Enrollment step
+    const secret = generateTotpSecret();
+    const recoveryCodes = Array.from({ length: 8 }, () =>
+      uuidv4().replace(/-/g, '').slice(0, 10).toUpperCase(),
+    );
+
+    await this.userRepo.update(user.id, {
+      mfaSecret: secret,
+      mfaRecoveryCodes: recoveryCodes,
+      mfaEnabled: false,
+    });
 
     return {
-      secret: mfaSecret,
-      qrCodeUri: `otpauth://totp/Kontorol:${user.email}?secret=${mfaSecret}&digits=6&period=30`,
-      recoveryCodes: Array.from({ length: 8 }, () => Math.random().toString(36).substring(2, 10).toUpperCase()),
+      enabled: false,
+      requiresVerification: true,
+      secret,
+      qrCodeUri: buildOtpAuthUri(secret, user.email),
+      recoveryCodes,
     };
   }
 
   async disableMfa(userId: string, password: string) {
-    const user = this.users.get(userId);
+    const user = await this.userRepo
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('user.id = :userId', { userId })
+      .getOne();
+
     if (!user) return false;
 
     const isValid = await bcrypt.compare(password, user.passwordHash);
     if (!isValid) return false;
 
-    user.mfaEnabled = false;
-    user.mfaSecret = null;
-    user.mfaRecoveryCodes = null;
-    this.users.set(userId, user);
+    await this.userRepo.update(userId, {
+      mfaEnabled: false,
+      mfaSecret: null,
+      mfaRecoveryCodes: null,
+    });
     return true;
   }
 
-  async verifyEmail(otp: string) {
-    let email: string | undefined;
-    for (const [key, value] of this.emailVerificationOtp.entries()) {
-      if (value.otp === otp && value.expiresAt > new Date()) {
-        email = key;
-        this.emailVerificationOtp.delete(key);
-        break;
-      }
-    }
-    if (!email) return false;
+  // ─── Email verification ───────────────────────────────────────────────
 
-    const user = Array.from(this.users.values()).find(u => u.email === email);
+  async verifyEmail(otp: string) {
+    const code = await this.consumeOtp(otp, 'email_verification');
+    if (!code) return false;
+
+    const user = await this.userRepo.findOne({ where: { email: code.email } });
     if (!user) return false;
 
-    user.emailVerified = true;
-    this.users.set(user.id, user);
-    return true;
+    await this.userRepo.update(user.id, { emailVerified: true });
+    return code.email;
   }
 
   async resendVerification(email: string) {
-    const user = Array.from(this.users.values()).find(u => u.email === email);
+    const user = await this.userRepo.findOne({ where: { email: email.toLowerCase().trim() } });
     if (!user || user.emailVerified) return false;
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    this.emailVerificationOtp.set(email, { otp, expiresAt: new Date(Date.now() + 10 * 60 * 1000) });
-    console.log(`[Email Verification] OTP for ${email}: ${otp}`);
+    await this.issueOtp(user.email, 'email_verification');
     return true;
   }
 
+  // ─── Profile ──────────────────────────────────────────────────────────
+
   async getUserById(userId: string) {
-    return this.users.get(userId) || null;
+    const user = await this.userRepo.findOne({
+      where: { id: userId },
+      relations: ['tenant'],
+    });
+    if (!user) throw new NotFoundException('User not found');
+    return user;
   }
 
-  private buildPermissions(roles: BusinessRole[]) {
-    const permissionMap: Record<BusinessRole, string[]> = {
-      [BusinessRole.BUSINESS_OWNER]: ['*'],
-      [BusinessRole.BRANCH_MANAGER]: ['dashboard.view', 'products.view', 'inventory.*', 'pos.*', 'orders.*', 'customers.view', 'reports.view'],
-      [BusinessRole.CASHIER]: ['dashboard.view', 'pos.sales', 'pos.receipts', 'orders.create'],
-      [BusinessRole.INVENTORY_OFFICER]: ['dashboard.view', 'products.*', 'inventory.*'],
-      [BusinessRole.ACCOUNTANT]: ['dashboard.view', 'expenses.*', 'income.*', 'journal.*', 'reports.*'],
-      [BusinessRole.PROCUREMENT_OFFICER]: ['dashboard.view', 'products.view', 'inventory.*', 'suppliers.*', 'purchases.*'],
-      [BusinessRole.SALES_REPRESENTATIVE]: ['dashboard.view', 'customers.*', 'orders.*', 'products.view'],
-      [BusinessRole.AUDITOR]: ['dashboard.view', 'products.view', 'inventory.view', 'orders.view', 'customers.view', 'reports.view', 'audit.logs.view'],
-      [BusinessRole.PLATFORM_ADMIN]: ['*'],
-      [BusinessRole.SUPPORT_AGENT]: ['support.*', 'tenant.view', 'audit.logs.view'],
-      [BusinessRole.BILLING_ADMIN]: ['tenant.subscription', 'tenant.billing', 'reports.view'],
-    };
+  // ─── Helpers ──────────────────────────────────────────────────────────
 
-    const permissions = new Set<string>();
-    for (const role of roles) {
-      const perms = permissionMap[role] || [];
-      for (const p of perms) {
-        if (p === '*') { permissions.add('*'); break; }
-        permissions.add(p);
-      }
+  private async issueOtp(email: string, purpose: 'password_reset' | 'email_verification') {
+    // Only one live code per email/purpose.
+    await this.verificationRepo.delete({ email, purpose });
+
+    const code = Math.floor(10 ** (OTP_LENGTH - 1) + Math.random() * 9 * 10 ** (OTP_LENGTH - 1))
+      .toString()
+      .slice(0, OTP_LENGTH);
+
+    await this.verificationRepo.save(
+      this.verificationRepo.create({
+        id: uuidv4(),
+        email,
+        purpose,
+        code,
+        expiresAt: new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000),
+      }),
+    );
+
+    const isReset = purpose === 'password_reset';
+    const subject = isReset ? 'Reset your Kontorol password' : 'Verify your Kontorol email';
+    const html = `
+      <p>Hello,</p>
+      <p>Your ${isReset ? 'password reset' : 'email verification'} code is:</p>
+      <p style="font-size:24px;font-weight:bold;letter-spacing:4px">${code}</p>
+      <p>This code expires in ${OTP_TTL_MINUTES} minutes.</p>
+    `;
+
+    try {
+      await this.emailService.send({ to: email, subject, html, text: `Your code is ${code}` });
+    } catch (error) {
+      // Do not leak delivery failures to the caller; surface them in logs only.
+      this.logger.warn(
+        `Failed to send ${purpose} email to ${email}: ${(error as Error).message}`,
+      );
     }
-    return Array.from(permissions);
+
+    return code;
+  }
+
+  private async consumeOtp(
+    otp: string,
+    purpose: 'password_reset' | 'email_verification',
+  ): Promise<VerificationCode | null> {
+    const record = await this.verificationRepo.findOne({
+      where: { code: otp, purpose, consumedAt: null as any },
+      order: { createdAt: 'DESC' },
+    });
+
+    if (!record) return null;
+    if (record.expiresAt < new Date()) return null;
+
+    record.consumedAt = new Date();
+    await this.verificationRepo.save(record);
+    return record;
+  }
+
+  /** Remove codes that expired long ago. */
+  async pruneVerificationCodes(): Promise<void> {
+    await this.verificationRepo.delete({
+      expiresAt: LessThan(new Date(Date.now() - 24 * 60 * 60 * 1000)),
+    });
   }
 }

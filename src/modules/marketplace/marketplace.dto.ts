@@ -1,35 +1,45 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsBoolean, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsArray, IsInt, IsObject } from 'class-validator';
 
-export class CreateMarketplaceDto {
-  @IsOptional()
-  @IsUUID()
-  tenantId?: string;
-
-  @IsOptional()
-  @IsUUID()
-  branchId?: string;
-
+export class ConnectMarketplaceDto {
   @IsString()
-  name!: string;
+  platform: string;
 
   @IsOptional()
   @IsString()
-  description?: string;
+  apiKey?: string;
 
   @IsOptional()
   @IsString()
-  status?: string;
+  apiSecret?: string;
+
+  @IsOptional()
+  settings?: any;
 }
 
-export class UpdateMarketplaceDto {
+export class SyncMarketplaceDto {
   @IsOptional()
-  @IsString()
-  name?: string;
+  @IsArray()
+  orders?: any[];
 
   @IsOptional()
-  @IsString()
-  description?: string;
+  settings?: any;
+}
 
+export class MapProductsDto {
+  @IsArray()
+  mappings: { productId: string; platformProductId?: string; markup?: number }[];
+}
+
+export class MarketplaceQueryDto {
+  @IsOptional()
+  @IsInt()
+  page?: number;
+  @IsOptional()
+  @IsInt()
+  limit?: number;
+  @IsOptional()
+  @IsString()
+  platform?: string;
   @IsOptional()
   @IsString()
   status?: string;

@@ -124,11 +124,24 @@ export class ChangePasswordDto {
 // ─── Enable MFA ─────────────────────────────────────────────────────────
 
 export class EnableMfaDto {
-  @ApiProperty({ description: 'TOTP verification code from authenticator app' })
+  @ApiPropertyOptional({
+    description:
+      'TOTP verification code from the authenticator app. Omit on the first call to receive the secret.',
+  })
   @IsString()
+  @IsOptional()
   @MinLength(6)
   @MaxLength(6)
-  code: string;
+  code?: string;
+}
+
+// ─── Login with MFA ─────────────────────────────────────────────────────
+
+export class LoginMfaDto extends LoginDto {
+  @ApiPropertyOptional({ description: 'TOTP code, required when MFA is enabled' })
+  @IsString()
+  @IsOptional()
+  mfaCode?: string;
 }
 
 // ─── Verify Email ───────────────────────────────────────────────────────

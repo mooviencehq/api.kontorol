@@ -1,71 +1,58 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
-
-export interface SettingsRecord {
-  id: string;
-  tenantId?: string;
-  branchId?: string;
-  name: string;
-  description?: string;
-  status: string;
-  createdAt: string;
-  updatedAt: string;
-}
+import { BusinessSettings } from './entities';
+import { UpdateSettingsDto } from './settings.dto';
 
 @Injectable()
 export class SettingsService {
-  private store: SettingsRecord[] = [];
+  constructor(
+    @InjectRepository(BusinessSettings) private settingsRepo: Repository<BusinessSettings>,
+  ) {}
 
-  async create(dto: any): Promise<SettingsRecord> {
-    const now = new Date().toISOString();
-    const rec: SettingsRecord = {
-      id: uuidv4(),
-      tenantId: dto.tenantId,
-      branchId: dto.branchId,
-      name: dto.name,
-      description: dto.description,
-      status: dto.status || 'active',
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.store.push(rec);
+  async getSettings(tenantId?: string, branchId?: string): Promise<BusinessSettings> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+
+    let rec = await this.settingsRepo.findOne({
+      where: { tenantId, ...(branchId ? { branchId } : {}) } as any,
+    });
+
+    if (!rec) {
+      rec = this.settingsRepo.create({
+        id: uuidv4(),
+        tenantId,
+        branchId,
+        currency: 'NGN',
+        taxRate: 0,
+        timezone: 'Africa/Lagos',
+        language: 'en',
+        status: 'active',
+      });
+      rec = await this.settingsRepo.save(rec);
+    }
     return rec;
   }
 
-  async findAll(query: any = {}): Promise<{ items: SettingsRecord[]; total: number; page: number; limit: number; totalPages: number }> {
-    const page = Number(query.page) || 1;
-    const limit = Number(query.limit) || 20;
-    let items = [...this.store];
-    if (query.tenantId) items = items.filter((i) => i.tenantId === query.tenantId);
-    if (query.search) items = items.filter((i) => i.name.toLowerCase().includes(String(query.search).toLowerCase()));
-    const total = items.length;
-    const start = (page - 1) * limit;
-    const paged = items.slice(start, start + limit);
-    return { items: paged, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
+  async updateSettings(dto: UpdateSettingsDto, tenantId?: string, branchId?: string): Promise<BusinessSettings> {
+    const rec = await this.getSettings(tenantId, branchId);
+    const editable = [
+      'currency', 'taxRate', 'receiptTemplate', 'logoUrl', 'timezone', 'language', 'receiptFooter', 'status',
+    ];
+    for (const key of editable) {
+      if ((dto as any)[key] !== undefined) (rec as any)[key] = (dto as any)[key];
+    }
+    return this.settingsRepo.save(rec);
   }
 
-  async findOne(id: string): Promise<SettingsRecord> {
-    const rec = this.store.find((i) => i.id === id);
+  async findOne(id: string, tenantId?: string): Promise<BusinessSettings> {
+    const rec = await this.settingsRepo.findOne({ where: { id, tenantId } as any });
     if (!rec) throw new NotFoundException(`Settings ${id} not found`);
     return rec;
   }
 
-  async update(id: string, dto: any): Promise<SettingsRecord> {
-    const rec = await this.findOne(id);
-    if (dto.name !== undefined) rec.name = dto.name;
-    if (dto.description !== undefined) rec.description = dto.description;
-    if (dto.status !== undefined) rec.status = dto.status;
-    rec.updatedAt = new Date().toISOString();
-    return rec;
-  }
-
-  async remove(id: string): Promise<void> {
-    const idx = this.store.findIndex((i) => i.id === id);
-    if (idx === -1) throw new NotFoundException(`Settings ${id} not found`);
-    this.store.splice(idx, 1);
-  }
-
-  async stats(): Promise<any> {
-    return { total: this.store.length, active: this.store.filter((i) => i.status === 'active').length };
+  async remove(id: string, tenantId?: string): Promise<void> {
+    const rec = await this.findOne(id, tenantId);
+    await this.settingsRepo.remove(rec);
   }
 }

@@ -1,28 +1,20 @@
 import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  UseInterceptors,
-  UseFilters,
-  ParseUUIDPipe,
-  HttpCode,
-  HttpStatus,
+  Controller, Get, Post, Put, Delete, Body, Param, Query,
+  UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiBody } from '@nestjs/swagger';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { BusinessRole } from '../../core/roles/roles.enum';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
-import { ValidationPipe } from '@nestjs/common';
 import { OnlineStoreService } from './online-store.service';
-import { CreateOnlineStoreDto, UpdateOnlineStoreDto } from './online-store.dto';
+import {
+  OnlineStoreConfigDto, PublishProductDto, UnpublishProductDto, DeliveryZonesDto, OnlineProductsQueryDto,
+} from './online-store.dto';
+
+interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
 
 @ApiTags('Online store')
 @ApiBearerAuth()
@@ -35,62 +27,117 @@ export class OnlineStoreController {
   @Post()
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
   @Permissions('onlineStore.manage')
-  @ApiOperation({ summary: 'Create a new online store' })
-  @ApiCreatedResponse({ description: 'Online store created successfully' })
+  @ApiOperation({ summary: 'Create an online store record' })
+  @ApiCreatedResponse({ description: 'Created' })
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body(ValidationPipe) dto: CreateOnlineStoreDto) {
-    const result = await this.service.create(dto);
-    return { status: 'success', message: 'Online store created successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  async create(@Body(ValidationPipe) dto: OnlineStoreConfigDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.updateConfig(dto, user.tenantId, user.branchId);
+    return { status: 'success', message: 'Online store saved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get()
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
   @Permissions('onlineStore.manage')
-  @ApiOperation({ summary: 'List online stores' })
-  @ApiOkResponse({ description: 'Paginated list of online stores' })
-  async list(@Query(ValidationPipe) query: any) {
-    const result = await this.service.findAll(query);
-    return { status: 'success', message: 'Online stores retrieved successfully', data: result, meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } } };
+  @ApiOperation({ summary: 'List online products' })
+  @ApiOkResponse({ description: 'Paginated' })
+  async list(@Query(ValidationPipe) query: OnlineProductsQueryDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.listOnlineProducts(query, user.tenantId);
+    return {
+      status: 'success', message: 'Online products retrieved', data: result,
+      meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
+    };
   }
 
-  @Get('stats')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
+  @Get('config')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
   @Permissions('onlineStore.manage')
-  @ApiOperation({ summary: 'Online store statistics' })
-  @ApiOkResponse({ description: 'Online store stats' })
-  async stats() {
-    const result = await this.service.stats();
-    return { status: 'success', message: 'Online store stats retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  @ApiOperation({ summary: 'Get online store config' })
+  @ApiOkResponse({ description: 'Config' })
+  async getConfig(@CurrentUser() user: AuthUser) {
+    const result = await this.service.getConfig(user.tenantId, user.branchId);
+    return { status: 'success', message: 'Config retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Put('config')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('onlineStore.manage')
+  @ApiOperation({ summary: 'Update online store config' })
+  async updateConfig(@Body(ValidationPipe) dto: OnlineStoreConfigDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.updateConfig(dto, user.tenantId, user.branchId);
+    return { status: 'success', message: 'Config updated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('products')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('onlineStore.manage')
+  @ApiOperation({ summary: 'List online products' })
+  @ApiOkResponse({ description: 'Paginated' })
+  async products(@Query(ValidationPipe) query: OnlineProductsQueryDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.listOnlineProducts(query, user.tenantId);
+    return {
+      status: 'success', message: 'Online products retrieved', data: result,
+      meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
+    };
+  }
+
+  @Post('products/publish')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('onlineStore.visibility')
+  @ApiOperation({ summary: 'Publish a product to the online store' })
+  @HttpCode(HttpStatus.OK)
+  async publish(@Body(ValidationPipe) dto: PublishProductDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.publish(dto, user.tenantId, user.branchId);
+    return { status: 'success', message: 'Product published', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('products/unpublish')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('onlineStore.visibility')
+  @ApiOperation({ summary: 'Unpublish a product from the online store' })
+  @HttpCode(HttpStatus.OK)
+  async unpublish(@Body(ValidationPipe) dto: UnpublishProductDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.unpublish(dto, user.tenantId);
+    return { status: 'success', message: 'Product unpublished', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('delivery-zones')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('onlineStore.deliveryZones')
+  @ApiOperation({ summary: 'Set delivery zones' })
+  @HttpCode(HttpStatus.OK)
+  async deliveryZones(@Body(ValidationPipe) dto: DeliveryZonesDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.setDeliveryZones(dto, user.tenantId, user.branchId);
+    return { status: 'success', message: 'Delivery zones updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
   @Permissions('onlineStore.manage')
-  @ApiOperation({ summary: 'Get online store by id' })
-  @ApiOkResponse({ description: 'Online store found' })
-  @ApiNotFoundResponse({ description: 'Online store not found' })
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const result = await this.service.findOne(id);
-    return { status: 'success', message: 'Online store retrieved successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  @ApiOperation({ summary: 'Get an online product' })
+  @ApiOkResponse({ description: 'Online product' })
+  @ApiNotFoundResponse({ description: 'Not found' })
+  async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.findOne(id, user.tenantId);
+    return { status: 'success', message: 'Online product retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Put(':id')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
   @Permissions('onlineStore.manage')
-  @ApiOperation({ summary: 'Update online store' })
-  @ApiOkResponse({ description: 'Online store updated successfully' })
-  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateOnlineStoreDto) {
-    const result = await this.service.update(id, dto);
-    return { status: 'success', message: 'Online store updated successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  @ApiOperation({ summary: 'Update an online product' })
+  @ApiBody({ schema: { type: 'object', properties: { sellingPrice: { type: 'number' }, isOnlineVisible: { type: 'boolean' }, isOnlinePurchasable: { type: 'boolean' } }, example: { sellingPrice: 199.99, isOnlineVisible: true, isOnlinePurchasable: true } }, required: false })
+  async update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: any, @CurrentUser() user: AuthUser) {
+    const result = await this.service.update(id, dto, user.tenantId);
+    return { status: 'success', message: 'Online product updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Delete(':id')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Roles(BusinessRole.BUSINESS_OWNER)
   @Permissions('onlineStore.manage')
-  @ApiOperation({ summary: 'Delete online store' })
+  @ApiOperation({ summary: 'Delete an online product' })
   @HttpCode(HttpStatus.NO_CONTENT)
-  async remove(@Param('id', ParseUUIDPipe) id: string) {
-    await this.service.remove(id);
-    return { status: 'success', message: 'Online store deleted successfully', meta: { timestamp: new Date().toISOString() } };
+  async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    await this.service.remove(id, user.tenantId);
+    return { status: 'success', message: 'Online product deleted', meta: { timestamp: new Date().toISOString() } };
   }
 }

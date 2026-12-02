@@ -1,35 +1,70 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsBoolean, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsBoolean, IsDateString } from 'class-validator';
 
 export class CreateMissedSalesDto {
   @IsOptional()
   @IsUUID()
-  tenantId?: string;
-
+  productId?: string;
+  @IsOptional()
+  @IsString()
+  productName?: string;
+  @IsOptional()
+  @IsInt()
+  quantity?: number;
+  @IsOptional()
+  @IsString()
+  reason?: string;
+  @IsOptional()
+  @IsBoolean()
+  matched?: boolean;
   @IsOptional()
   @IsUUID()
-  branchId?: string;
-
-  @IsString()
-  name!: string;
-
+  matchedOrderId?: string;
   @IsOptional()
   @IsString()
-  description?: string;
-
+  notes?: string;
   @IsOptional()
   @IsString()
   status?: string;
 }
 
+
+export class MatchMissedSalesDto {
+  @IsOptional()
+  @IsUUID()
+  orderId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  restock?: boolean;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}
+
+
 export class UpdateMissedSalesDto {
   @IsOptional()
-  @IsString()
-  name?: string;
-
+  @IsUUID()
+  productId?: string;
   @IsOptional()
   @IsString()
-  description?: string;
-
+  productName?: string;
+  @IsOptional()
+  @IsInt()
+  quantity?: number;
+  @IsOptional()
+  @IsString()
+  reason?: string;
+  @IsOptional()
+  @IsBoolean()
+  matched?: boolean;
+  @IsOptional()
+  @IsUUID()
+  matchedOrderId?: string;
+  @IsOptional()
+  @IsString()
+  notes?: string;
   @IsOptional()
   @IsString()
   status?: string;

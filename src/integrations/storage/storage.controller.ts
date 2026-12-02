@@ -10,7 +10,7 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiBody } from '@nestjs/swagger';
 import { StorageService } from './storage.service';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
@@ -27,6 +27,7 @@ export class StorageController {
 
   @Post('upload')
   @ApiOperation({ summary: 'Upload a file' })
+  @ApiBody({ required: true, schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' }, folder: { type: 'string' } }, required: ['file'], example: { folder: 'products' } } })
   @ApiCreatedResponse({ description: 'File uploaded' })
   @HttpCode(HttpStatus.CREATED)
   async upload(@Body(ValidationPipe) body: any) {

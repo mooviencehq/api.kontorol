@@ -1,28 +1,19 @@
+import { ListQueryDto } from '../../common/dto/list-query.dto';
 import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  UseInterceptors,
-  UseFilters,
-  ParseUUIDPipe,
-  HttpCode,
-  HttpStatus,
+  Controller, Get, Post, Put, Delete, Body, Param, Query,
+  UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiBody } from '@nestjs/swagger';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { BusinessRole } from '../../core/roles/roles.enum';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
-import { ValidationPipe } from '@nestjs/common';
 import { TeamService } from './team.service';
 import { CreateTeamDto, UpdateTeamDto } from './team.dto';
+
+interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
 
 @ApiTags('Team & access')
 @ApiBearerAuth()
@@ -34,63 +25,99 @@ export class TeamController {
 
   @Post()
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
-  @Permissions('team.invite')
-  @ApiOperation({ summary: 'Create a new team & access' })
-  @ApiCreatedResponse({ description: 'Team & access created successfully' })
+  @Permissions('team.manage', 'team.invite')
+  @ApiOperation({ summary: 'Create a team member' })
+  @ApiCreatedResponse({ description: 'Created' })
   @HttpCode(HttpStatus.CREATED)
-  async create(@Body(ValidationPipe) dto: CreateTeamDto) {
-    const result = await this.service.create(dto);
-    return { status: 'success', message: 'Team & access created successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  async create(@Body(ValidationPipe) dto: CreateTeamDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.create(dto, user.tenantId, user.branchId);
+    return { status: 'success', message: 'Team member created', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('team.manage')
-  @ApiOperation({ summary: 'List team & accesss' })
-  @ApiOkResponse({ description: 'Paginated list of team & accesss' })
-  async list(@Query(ValidationPipe) query: any) {
-    const result = await this.service.findAll(query);
-    return { status: 'success', message: 'Team & accesss retrieved successfully', data: result, meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } } };
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR, BusinessRole.ACCOUNTANT, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('team.view', 'team.manage')
+  @ApiOperation({ summary: 'List team members' })
+  @ApiOkResponse({ description: 'List' })
+  async list(@Query(ValidationPipe) query: ListQueryDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.findAll(query, user.tenantId);
+    return {
+      status: 'success', message: 'Team members retrieved', data: result,
+      meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
+    };
   }
 
-  @Get('stats')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('team.manage')
-  @ApiOperation({ summary: 'Team & access statistics' })
-  @ApiOkResponse({ description: 'Team & access stats' })
-  async stats() {
-    const result = await this.service.stats();
-    return { status: 'success', message: 'Team & access stats retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  @Post('invite')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('team.invite')
+  @ApiOperation({ summary: 'Invite team member' })
+  @HttpCode(HttpStatus.OK)
+  async invite(@Body(ValidationPipe) dto: CreateTeamDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.invite(dto, user.tenantId, user.branchId, user.userId);
+    return { status: 'success', message: 'Team member invited', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Put(':id/role')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('team.roles')
+  @ApiOperation({ summary: 'Update member role' })
+  @ApiBody({ schema: { type: 'object', properties: { role: { type: 'string' }, roles: { type: 'array', items: { type: 'string' } } }, example: { role: 'cashier' } }, required: false })
+  @HttpCode(HttpStatus.OK)
+  async updateRole(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any, @CurrentUser() user: AuthUser) {
+    const result = await this.service.updateRole(id, dto, user.tenantId);
+    return { status: 'success', message: 'Member role updated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/suspend')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('team.suspend')
+  @ApiOperation({ summary: 'Suspend member' })
+  @ApiBody({ schema: { type: 'object', properties: { reason: { type: 'string' } }, example: { reason: 'Policy violation' } }, required: false })
+  @HttpCode(HttpStatus.OK)
+  async suspend(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any, @CurrentUser() user: AuthUser) {
+    const result = await this.service.suspend(id, user.tenantId);
+    return { status: 'success', message: 'Member suspended', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/reactivate')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('team.reactivate')
+  @ApiOperation({ summary: 'Reactivate member' })
+  @ApiBody({ schema: { type: 'object', properties: { reason: { type: 'string' } }, example: { reason: 'Reinstated' } }, required: false })
+  @HttpCode(HttpStatus.OK)
+  async reactivate(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any, @CurrentUser() user: AuthUser) {
+    const result = await this.service.reactivate(id, user.tenantId);
+    return { status: 'success', message: 'Member reactivated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get(':id')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('team.manage')
-  @ApiOperation({ summary: 'Get team & access by id' })
-  @ApiOkResponse({ description: 'Team & access found' })
-  @ApiNotFoundResponse({ description: 'Team & access not found' })
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    const result = await this.service.findOne(id);
-    return { status: 'success', message: 'Team & access retrieved successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  @Permissions('team.view', 'team.manage')
+  @ApiOperation({ summary: 'Get by id' })
+  @ApiOkResponse({ description: 'Found' })
+  @ApiNotFoundResponse({ description: 'Not found' })
+  async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.findOne(id, user.tenantId);
+    return { status: 'success', message: 'Team member retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Put(':id')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
-  @Permissions('team.roles')
-  @ApiOperation({ summary: 'Update team & access' })
-  @ApiOkResponse({ description: 'Team & access updated successfully' })
-  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateTeamDto) {
-    const result = await this.service.update(id, dto);
-    return { status: 'success', message: 'Team & access updated successfully', data: result, meta: { timestamp: new Date().toISOString() } };
+  @Permissions('team.manage', 'team.roles')
+  @ApiOperation({ summary: 'Update' })
+  @ApiOkResponse({ description: 'Updated' })
+  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateTeamDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.update(id, dto, user.tenantId);
+    return { status: 'success', message: 'Team member updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Delete(':id')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
   @Permissions('team.manage')
-  @ApiOperation({ summary: 'Delete team & access' })
+  @ApiOperation({ summary: 'Delete' })
   @HttpCode(HttpStatus.NO_CONTENT)
-  async remove(@Param('id', ParseUUIDPipe) id: string) {
-    await this.service.remove(id);
-    return { status: 'success', message: 'Team & access deleted successfully', meta: { timestamp: new Date().toISOString() } };
+  async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    await this.service.remove(id, user.tenantId);
+    return { status: 'success', message: 'Team member deleted', meta: { timestamp: new Date().toISOString() } };
   }
 }
