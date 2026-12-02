@@ -37,6 +37,7 @@ import { JwtStrategy } from './auth/strategies/jwt.strategy';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { join } from 'path';
+import { CreateVerificationCodes1796195350338 } from './database/migrations/1796195350338-create-verification-codes';
 
 @Module({
   imports: [
@@ -59,6 +60,8 @@ import { join } from 'path';
         database: configService.get('DB_NAME', 'kontorol'),
         autoLoadEntities: true,
         synchronize: configService.get('NODE_ENV') !== 'production',
+        migrations: [CreateVerificationCodes1796195350338],
+        migrationsRun: configService.get('NODE_ENV') === 'production',
         logging: configService.get('NODE_ENV') === 'development',
         retryAttempts: 3,
         retryDelay: 1000,
