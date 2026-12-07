@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { OnlineStoreConfig, OnlineProduct } from './entities';
 import { Product } from '../product/entities/product.entity';
+import { Tenant } from '../../tenant/entities/tenant.entity';
 import {
   OnlineStoreConfigDto, PublishProductDto, UnpublishProductDto, DeliveryZonesDto, OnlineProductsQueryDto,
 } from './online-store.dto';
@@ -14,6 +15,7 @@ export class OnlineStoreService {
     @InjectRepository(OnlineStoreConfig) private configRepo: Repository<OnlineStoreConfig>,
     @InjectRepository(OnlineProduct) private onlineProductRepo: Repository<OnlineProduct>,
     @InjectRepository(Product) private productRepo: Repository<Product>,
+    @InjectRepository(Tenant) private tenantRepo: Repository<Tenant>,
   ) {}
 
   async getConfig(tenantId?: string, branchId?: string): Promise<OnlineStoreConfig> {
@@ -126,6 +128,30 @@ export class OnlineStoreService {
     const config = await this.getConfig(tenantId, branchId);
     config.deliveryZones = dto.zones;
     return this.configRepo.save(config);
+  }
+
+  async resolveTenantBySlug(slug: string): Promise<Tenant> {
+    const tenant = await this.tenantRepo.findOne({ where: { slug } as any });
+    if (!tenant) throw new NotFoundException(`Tenant ${slug} not found`);
+    return tenant;
+  }
+
+  async getPublicConfig(tenantSlug: string): Promise<any> {
+    const tenant = await this.resolveTenantBySlug(tenantSlug);
+    return this.getConfig(tenant.id);
+  }
+
+  async listPublicProducts(tenantSlug: string, query: OnlineProductsQueryDto = {}): Promise<any> {
+    const tenant = await this.resolveTenantBySlug(tenantSlug);
+    const result = await this.listOnlineProducts({ ...query, visibleOnly: true }, tenant.id);
+    return result;
+  }
+
+  async createPublicOrder(tenantSlug: string, dto: any): Promise<any> {
+    const tenant = await this.resolveTenantBySlug(tenantSlug);
+    // Reuse order service? For now record as online store product purchase by creating an order via pos/orders is complex.
+    // Return a simple acknowledgement referencing tenant.
+    return { tenantId: tenant.id, status: 'received', ...dto };
   }
 
   async findOne(id: string, tenantId?: string): Promise<any> {

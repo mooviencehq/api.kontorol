@@ -1,6 +1,8 @@
 import {
   Controller,
   Post,
+  Get,
+  Put,
   Body,
   UseGuards,
   UseInterceptors,
@@ -20,7 +22,7 @@ import { RequestIdInterceptor } from '../common/interceptors/request-id.intercep
 import { AllExceptionsFilter } from '../common/filters/all-exceptions.filter';
 import { ValidationPipe } from '@nestjs/common';
 import { Public } from '../common/decorators/public.decorator';
-import { RegisterDto, LoginDto, RefreshTokenDto, ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto, EnableMfaDto, VerifyEmailDto } from './dto/auth.dto';
+import { RegisterDto, LoginDto, RefreshTokenDto, ForgotPasswordDto, ResetPasswordDto, ChangePasswordDto, EnableMfaDto, VerifyEmailDto, UpdateProfileDto } from './dto/auth.dto';
 import { ApiResponseDto } from '../common/dto/api-response.dto';
 
 @ApiTags('Auth')
@@ -52,6 +54,63 @@ export class AuthController {
     };
   }
 
+  // ─── Current user ─────────────────────────────────────────────────────
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Get current authenticated user' })
+  async me(@Req() req: Request) {
+    const u = req.user as any
+    return {
+      status: 'success' as const,
+      message: 'Current user retrieved',
+      data: {
+        user: {
+          id: u.userId,
+          email: u.email,
+          firstName: u.firstName,
+          lastName: u.lastName,
+          roles: u.roles,
+          permissions: u.permissions,
+          tenantId: u.tenantId,
+          tenantSlug: u.tenantSlug,
+          businessName: u.businessName,
+          mfaEnabled: u.mfaEnabled,
+        },
+      },
+      meta: { requestId: (req as any).requestId, timestamp: new Date().toISOString() },
+    }
+  }
+
+  @Put('profile')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Update current user profile' })
+  async updateProfile(@Req() req: Request, @Body(ValidationPipe) dto: UpdateProfileDto) {
+    const user = req.user as any
+    const result = await this.authService.updateProfile(user.userId, dto)
+    return {
+      status: 'success' as const,
+      message: 'Profile updated',
+      data: {
+        user: {
+          id: result.userId,
+          email: result.email,
+          firstName: result.firstName,
+          lastName: result.lastName,
+          roles: result.roles,
+          permissions: result.permissions,
+          tenantId: result.tenantId,
+          tenantSlug: result.tenantSlug,
+          businessName: result.businessName,
+          mfaEnabled: result.mfaEnabled,
+        },
+      },
+      meta: { requestId: (req as any).requestId, timestamp: new Date().toISOString() },
+    }
+  }
+
   // ─── Login ────────────────────────────────────────────────────────────
 
   @Post('login')
@@ -65,35 +124,49 @@ export class AuthController {
   async login(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const user = req.user as any;
 
-    // Users with MFA enabled must supply a valid TOTP/recovery code.
-    if (user.mfaEnabled) {
-      const mfaCode = (req.body as any)?.mfaCode as string | undefined;
-      if (!mfaCode) {
-        return {
-          status: 'error' as const,
-          message: 'Multi-factor authentication code required',
-          data: { requiresMfa: true },
-          meta: { requestId: (req as any).requestId, timestamp: new Date().toISOString() },
-        };
-      }
+    // Issue an email OTP for this login attempt.
+    await this.authService.issueLoginOtp(user.email);
 
-      const verified = await this.authService.verifyLoginMfa(user.userId, mfaCode);
-      if (!verified) {
-        throw new UnauthorizedException('Invalid multi-factor authentication code');
-      }
+    return {
+      status: 'success' as const,
+      message: 'Verification code sent to your email',
+      data: {
+        requiresOtp: true,
+        email: user.email,
+      },
+      meta: { requestId: (req as any).requestId, timestamp: new Date().toISOString() },
+    };
+  }
+
+  // ─── Verify Login OTP ─────────────────────────────────────────────────
+
+  @Post('verify-login-otp')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify login OTP and issue tokens' })
+  @ApiBody({ schema: { type: 'object', properties: { email: { type: 'string' }, otp: { type: 'string' } }, required: ['email', 'otp'] } })
+  async verifyLoginOtp(@Body(ValidationPipe) body: any, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const email = (body?.email as string)?.toLowerCase?.().trim();
+    const otp = body?.otp as string;
+    const identity = await this.authService.verifyLoginOtp(email, otp);
+    if (!identity) {
+      return {
+        status: 'error' as const,
+        message: 'Invalid or expired OTP',
+        errors: { otp: ['Invalid or expired OTP code'] },
+      };
     }
 
-    const tokens = await this.authService.generateTokens(user, {
+    const tokens = await this.authService.generateTokens(identity, {
       ipAddress: req.ip,
       userAgent: req.get('User-Agent'),
     });
 
-    // Set refresh token as httpOnly cookie
     res.cookie('refresh_token', tokens.refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+      maxAge: 7 * 24 * 60 * 60 * 1000,
       path: '/api/v1/auth/refresh',
     });
 
@@ -104,16 +177,16 @@ export class AuthController {
         accessToken: tokens.accessToken,
         expiresIn: tokens.expiresIn,
         user: {
-          id: user.userId,
-          email: user.email,
-          firstName: user.firstName,
-          lastName: user.lastName,
-          roles: user.roles,
-          permissions: user.permissions,
-          tenantId: user.tenantId,
-          tenantSlug: user.tenantSlug,
-          businessName: user.businessName,
-          mfaEnabled: user.mfaEnabled,
+          id: identity.userId,
+          email: identity.email,
+          firstName: identity.firstName,
+          lastName: identity.lastName,
+          roles: identity.roles,
+          permissions: identity.permissions,
+          tenantId: identity.tenantId,
+          tenantSlug: identity.tenantSlug,
+          businessName: identity.businessName,
+          mfaEnabled: identity.mfaEnabled,
         },
       },
       meta: { requestId: (req as any).requestId, timestamp: new Date().toISOString() },

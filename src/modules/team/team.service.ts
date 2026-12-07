@@ -5,6 +5,7 @@ import * as bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { User } from '../../auth/entities/user.entity';
 import { EmailService } from '../../integrations/email/email.service';
+import { buildInviteEmail } from '../../integrations/email/email-template';
 import { PermissionService } from '../../core/permissions/permission.service';
 import { BusinessRole } from '../../core/roles/roles.enum';
 import {
@@ -101,17 +102,8 @@ export class TeamService {
     await this.userRepo.save(user);
 
     try {
-      await this.emailService.send({
-        to: email,
-        subject: 'You have been invited to Kontorol',
-        html: `
-          <p>Hello ${firstName},</p>
-          <p>You have been invited to join the team. Your temporary password is:</p>
-          <p style="font-size:20px;font-weight:bold;letter-spacing:2px">${tempPassword}</p>
-          <p>Please sign in and change your password immediately.</p>
-        `,
-        text: `Your temporary password is ${tempPassword}`,
-      });
+      const { subject, html, text } = buildInviteEmail(firstName, tempPassword);
+      await this.emailService.send({ to: email, subject, html, text });
     } catch (error) {
       // Delivery failure should not block the invite; surface in logs only.
     }

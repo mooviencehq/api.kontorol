@@ -14,6 +14,7 @@ import { Tenant } from '../tenant/entities/tenant.entity';
 import { TokensService } from './tokens.service';
 import { PermissionService } from '../core/permissions/permission.service';
 import { EmailModule } from '../integrations/email/email.module';
+import { PlatformAdminSeedService } from './auth.seed';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { EmailModule } from '../integrations/email/email.module';
   controllers: [AuthController],
   providers: [
     AuthService,
+    PlatformAdminSeedService,
     JwtStrategy,
     LocalStrategy,
     JwtAuthGuard,

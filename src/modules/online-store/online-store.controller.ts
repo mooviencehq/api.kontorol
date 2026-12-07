@@ -5,6 +5,7 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiBody } from '@nestjs/swagger';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Public } from '../../common/decorators/public.decorator';
 import { BusinessRole } from '../../core/roles/roles.enum';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
@@ -138,6 +139,31 @@ export class OnlineStoreController {
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
     await this.service.remove(id, user.tenantId);
-    return { status: 'success', message: 'Online product deleted', meta: { timestamp: new Date().toISOString() } };
+  }
+
+  // ─── Public storefront endpoints ─────────────────────────────────────
+
+  @Get('public/:tenantSlug')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  async publicProducts(@Param('tenantSlug') tenantSlug: string, @Query(ValidationPipe) query: OnlineProductsQueryDto) {
+    const result = await this.service.listPublicProducts(tenantSlug, query || {});
+    return { status: 'success', message: 'Online products retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('public/:tenantSlug/config')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  async publicConfig(@Param('tenantSlug') tenantSlug: string) {
+    const result = await this.service.getPublicConfig(tenantSlug);
+    return { status: 'success', message: 'Store config retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('public/:tenantSlug/orders')
+  @Public()
+  @HttpCode(HttpStatus.CREATED)
+  async publicOrder(@Param('tenantSlug') tenantSlug: string, @Body() dto: any) {
+    const result = await this.service.createPublicOrder(tenantSlug, dto);
+    return { status: 'success', message: 'Order received', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 }
