@@ -180,3 +180,28 @@ export class InviteUserDto {
   @IsOptional()
   permissions?: string[];
 }
+
+// ─── Profile update ─────────────────────────────────────────────────────
+
+export class UpdateProfileDto {
+  @ApiPropertyOptional({ example: 'John', description: 'First name' })
+  @IsString()
+  @IsOptional()
+  @MinLength(1)
+  @MaxLength(100)
+  firstName?: string;
+
+  @ApiPropertyOptional({ example: 'Doe', description: 'Last name' })
+  @IsString()
+  @IsOptional()
+  @MinLength(1)
+  @MaxLength(100)
+  lastName?: string;
+
+  @ApiPropertyOptional({ example: 'FreshMart Stores', description: 'Business name' })
+  @IsString()
+  @IsOptional()
+  @MinLength(1)
+  @MaxLength(255)
+  businessName?: string;
+}

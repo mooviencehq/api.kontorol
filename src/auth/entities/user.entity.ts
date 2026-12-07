@@ -150,7 +150,7 @@ export class VerificationCode {
   email: string;
 
   @Column({ type: 'varchar', length: 50 })
-  purpose: 'password_reset' | 'email_verification';
+  purpose: 'password_reset' | 'email_verification' | 'login';
 
   @Column({ type: 'varchar', length: 10 })
   code: string;

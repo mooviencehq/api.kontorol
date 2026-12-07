@@ -11,12 +11,13 @@ import { ConfigService } from '@nestjs/config';
 import { Repository, LessThan } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
-import { RegisterDto } from './dto/auth.dto';
+import { RegisterDto, UpdateProfileDto } from './dto/auth.dto';
 import { BusinessRole } from '../core/roles/roles.enum';
 import { User, VerificationCode } from './entities/user.entity';
 import { Tenant } from '../tenant/entities/tenant.entity';
 import { TokensService } from './tokens.service';
 import { EmailService } from '../integrations/email/email.service';
+import { buildOtpEmail } from '../integrations/email/email-template';
 import { PermissionService } from '../core/permissions/permission.service';
 import { generateTotpSecret, verifyTotp, buildOtpAuthUri } from './totp';
 
@@ -84,8 +85,8 @@ export class AuthService {
         passwordHash,
         roles,
         permissions: this.permissionService.getAllPermissionsForRoles(roles),
-        // Development keeps accounts usable without an inbox; production verifies.
-        emailVerified: this.configService.get('NODE_ENV') !== 'production',
+        // Always require email verification via OTP.
+        emailVerified: false,
         mfaEnabled: false,
         suspended: false,
         tenantId: tenant?.id,
@@ -180,6 +181,30 @@ export class AuthService {
     };
   }
 
+  async updateProfile(userId: string, dto: UpdateProfileDto) {
+    const user = await this.userRepo.findOne({ where: { id: userId }, relations: ['tenant'] })
+    if (!user) throw new Error('User not found')
+    if (dto.firstName) user.firstName = dto.firstName
+    if (dto.lastName) user.lastName = dto.lastName
+    await this.userRepo.save(user)
+    if (dto.businessName && user.tenant) {
+      user.tenant.name = dto.businessName
+      await this.tenantRepo.save(user.tenant)
+    }
+    return {
+      userId: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      roles: user.roles,
+      permissions: user.permissions,
+      tenantId: user.tenantId,
+      tenantSlug: user.tenant?.slug,
+      businessName: user.tenant?.name,
+      mfaEnabled: user.mfaEnabled,
+    }
+  }
+
   /**
    * Record a successful login and issue an access/refresh token pair.
    */
@@ -227,6 +252,38 @@ export class AuthService {
     }
 
     return false;
+  }
+
+  async verifyLoginOtp(email: string, otp: string) {
+    const code = await this.consumeOtp(otp, 'login');
+    if (!code || code.email.toLowerCase() !== email.toLowerCase().trim()) return null;
+
+    const user = await this.userRepo
+      .createQueryBuilder('user')
+      .leftJoinAndSelect('user.tenant', 'tenant')
+      .where('LOWER(user.email) = LOWER(:email)', { email: code.email })
+      .getOne();
+
+    if (!user || user.suspended) return null;
+
+    return {
+      userId: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      roles: user.roles,
+      permissions: user.permissions || [],
+      tenantId: user.tenantId,
+      tenantSlug: user.tenant?.slug,
+      businessName: user.tenant?.name,
+      mfaEnabled: user.mfaEnabled,
+    };
+  }
+
+  async issueLoginOtp(email: string) {
+    const user = await this.userRepo.findOne({ where: { email: email.toLowerCase().trim() } });
+    if (!user) return;
+    await this.issueOtp(user.email, 'login');
   }
 
   async refreshTokens(refreshToken: string) {
@@ -386,7 +443,7 @@ export class AuthService {
 
   // ─── Helpers ──────────────────────────────────────────────────────────
 
-  private async issueOtp(email: string, purpose: 'password_reset' | 'email_verification') {
+  private async issueOtp(email: string, purpose: 'password_reset' | 'email_verification' | 'login') {
     // Only one live code per email/purpose.
     await this.verificationRepo.delete({ email, purpose });
 
@@ -404,17 +461,10 @@ export class AuthService {
       }),
     );
 
-    const isReset = purpose === 'password_reset';
-    const subject = isReset ? 'Reset your Kontorol password' : 'Verify your Kontorol email';
-    const html = `
-      <p>Hello,</p>
-      <p>Your ${isReset ? 'password reset' : 'email verification'} code is:</p>
-      <p style="font-size:24px;font-weight:bold;letter-spacing:4px">${code}</p>
-      <p>This code expires in ${OTP_TTL_MINUTES} minutes.</p>
-    `;
+    const { subject, html, text } = buildOtpEmail(code, purpose, OTP_TTL_MINUTES);
 
     try {
-      await this.emailService.send({ to: email, subject, html, text: `Your code is ${code}` });
+      await this.emailService.send({ to: email, subject, html, text });
     } catch (error) {
       // Do not leak delivery failures to the caller; surface them in logs only.
       this.logger.warn(
@@ -422,12 +472,15 @@ export class AuthService {
       );
     }
 
+    if (this.configService.get('NODE_ENV') !== 'production') {
+      this.logger.log(`[DEV] OTP for ${email} (${purpose}): ${code}`);
+    }
     return code;
   }
 
   private async consumeOtp(
     otp: string,
-    purpose: 'password_reset' | 'email_verification',
+    purpose: 'password_reset' | 'email_verification' | 'login',
   ): Promise<VerificationCode | null> {
     const record = await this.verificationRepo.findOne({
       where: { code: otp, purpose, consumedAt: null as any },
