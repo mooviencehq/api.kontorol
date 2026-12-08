@@ -10,6 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Order, OrderItem } from './entities';
 import { Product } from '../product/entities/product.entity';
 import { StockTransaction } from '../product/entities/stock-transaction.entity';
+import { OrderStatusEmailService } from './order-status-email.service';
 import {
   CreateOrdersDto,
   UpdateOrdersDto,
@@ -29,6 +30,7 @@ export class OrdersService {
     @InjectRepository(OrderItem) private orderItemRepo: Repository<OrderItem>,
     @InjectRepository(Product) private productRepo: Repository<Product>,
     private dataSource: DataSource,
+    private orderStatusEmailService: OrderStatusEmailService,
   ) {}
 
   async create(dto: CreateOrdersDto, tenantId?: string, branchId?: string, userId?: string): Promise<any> {
@@ -41,6 +43,7 @@ export class OrdersService {
       : Number(dto.subtotal || 0);
     const tax = Number(dto.tax || 0);
     const discount = Number(dto.discount || 0);
+    const deliveryFee = Number(dto.deliveryFee || 0);
 
     const orderId = uuidv4();
     const order = this.orderRepo.create({
@@ -54,14 +57,18 @@ export class OrdersService {
       subtotal,
       tax,
       discount,
-      total: this.round(subtotal + tax - discount),
+      total: this.round(subtotal + tax - discount + deliveryFee),
+      deliveryFee,
       status: dto.status || 'pending',
       paymentStatus: dto.paymentStatus || 'unpaid',
       paymentMethod: dto.paymentMethod,
+      paymentReference: dto.paymentReference,
+      currency: dto.currency,
       notes: dto.notes,
       createdBy: dto.createdBy || userId,
     });
 
+    let notificationId: string | null = null;
     await this.dataSource.transaction(async (manager) => {
       await manager.save(order);
 
@@ -85,8 +92,11 @@ export class OrdersService {
           ),
         );
       }
+
+      notificationId = await this.orderStatusEmailService.enqueue(manager, order, order.status);
     });
 
+    if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
     return this.findOne(orderId, tenantId);
   }
 
@@ -120,6 +130,10 @@ export class OrdersService {
     return { ...order, items };
   }
 
+  async findByPaymentReference(reference: string): Promise<Order | null> {
+    return this.orderRepo.findOne({ where: { paymentReference: reference } });
+  }
+
   async update(id: string, dto: UpdateOrdersDto, tenantId?: string): Promise<Order> {
     const order = await this.findOrderOrFail(id, tenantId);
     if (TERMINAL_STATUSES.includes(order.status)) {
@@ -135,6 +149,8 @@ export class OrdersService {
       'discount',
       'paymentStatus',
       'paymentMethod',
+      'paymentReference',
+      'currency',
       'notes',
     ];
     for (const key of editable) {
@@ -143,7 +159,7 @@ export class OrdersService {
 
     if (dto.tax !== undefined || dto.discount !== undefined) {
       order.total = this.round(
-        Number(order.subtotal || 0) + Number(order.tax || 0) - Number(order.discount || 0),
+        Number(order.subtotal || 0) + Number(order.tax || 0) - Number(order.discount || 0) + Number(order.deliveryFee || 0),
       );
     }
 
@@ -180,8 +196,15 @@ export class OrdersService {
     if (TERMINAL_STATUSES.includes(order.status) && order.status !== status) {
       throw new ConflictException(`Order is already ${order.status}`);
     }
+    if (order.status.toLowerCase() === String(status).toLowerCase()) return order;
+    let notificationId: string | null = null;
     order.status = status;
-    return this.orderRepo.save(order);
+    await this.dataSource.transaction(async (manager) => {
+      await manager.save(order);
+      notificationId = await this.orderStatusEmailService.enqueue(manager, order, status);
+    });
+    if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
+    return order;
   }
 
   async markReady(id: string, _dto: any = {}, tenantId?: string): Promise<any> {
@@ -202,16 +225,22 @@ export class OrdersService {
     if (TERMINAL_STATUSES.includes(order.status)) {
       throw new ConflictException(`Cannot fulfil a ${order.status} order`);
     }
+    if (order.channel === 'Online Store' && order.paymentMethod !== 'cod' && order.paymentStatus !== 'paid') {
+      throw new ConflictException('Payment must be confirmed before this online order is fulfilled');
+    }
 
     const items = await this.orderItemRepo.find({ where: { orderId: order.id } });
     const lines = this.toLines(items);
 
+    let notificationId: string | null = null;
     await this.dataSource.transaction(async (manager) => {
       await this.applyStock(manager, lines, order, 'stock_out', userId);
       order.status = 'fulfilled';
       await manager.save(order);
+      notificationId = await this.orderStatusEmailService.enqueue(manager, order, order.status);
     });
 
+    if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
     return { record: order };
   }
 
@@ -223,6 +252,7 @@ export class OrdersService {
     // Cancelling a fulfilled order is really a return: put the stock back.
     const shouldRestock = STOCK_DEDUCTED_STATUSES.includes(order.status);
 
+    let notificationId: string | null = null;
     await this.dataSource.transaction(async (manager) => {
       if (shouldRestock) {
         const items = await manager.find(OrderItem, { where: { orderId: order.id } });
@@ -233,8 +263,10 @@ export class OrdersService {
         order.notes = `${order.notes ? order.notes + ' | ' : ''}Cancelled: ${dto.reason}`;
       }
       await manager.save(order);
+      notificationId = await this.orderStatusEmailService.enqueue(manager, order, order.status);
     });
 
+    if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
     return { record: order, restocked: shouldRestock };
   }
 
@@ -287,7 +319,16 @@ export class OrdersService {
       tax: order.tax,
       discount: order.discount,
       total: order.total,
+      deliveryFee: order.deliveryFee,
     };
+  }
+
+  async listStatusNotifications(id: string, tenantId?: string): Promise<any> {
+    return this.orderStatusEmailService.listForOrder(id, tenantId || '');
+  }
+
+  async retryStatusNotification(id: string, status: string, tenantId?: string): Promise<any> {
+    return this.orderStatusEmailService.retry(id, status, tenantId || '');
   }
 
   // ─── Helpers ──────────────────────────────────────────────────────────

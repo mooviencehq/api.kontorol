@@ -2,13 +2,13 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
-import { ReportSnapshot } from './entities';
+import { ReportSchedule, ReportSnapshot } from './entities';
 import { Product } from '../product/entities/product.entity';
 import { Sale, SaleItem } from '../pos/entities';
-import { Expense } from '../finance/entities';
+import { Expense, Income } from '../finance/entities';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([ReportSnapshot, Product, Sale, SaleItem, Expense])],
+  imports: [TypeOrmModule.forFeature([ReportSnapshot, ReportSchedule, Product, Sale, SaleItem, Expense, Income])],
   controllers: [ReportsController],
   providers: [ReportsService],
   exports: [ReportsService],

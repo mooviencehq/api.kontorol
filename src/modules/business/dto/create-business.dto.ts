@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsEnum, IsBoolean, IsNumber, IsArray, MinLength, MaxLength, Matches } from 'class-validator';
+import { IsString, IsOptional, IsEnum, IsBoolean, IsNumber, IsArray, MinLength, MaxLength, Matches, IsEmail, Min, Max } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BusinessRole } from '../../../core/roles/roles.enum';
 
@@ -121,6 +121,119 @@ export class UpdateBusinessDto {
   @ApiProperty({ description: 'POS settings', required: false })
   @IsOptional()
   posSettings?: Record<string, any>;
+}
+
+export class CompleteBusinessOnboardingDto {
+  @ApiProperty({ example: 'FreshMart Stores' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(255)
+  businessName: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  @MaxLength(255)
+  legalName?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  description?: string;
+
+  @ApiPropertyOptional({ example: 'Retail' })
+  @IsString()
+  @IsOptional()
+  industry?: string;
+
+  @ApiPropertyOptional()
+  @IsEmail()
+  @IsOptional()
+  email?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  phone?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  address?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  city?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  state?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  country?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  postalCode?: string;
+
+  @ApiPropertyOptional({ example: 'Africa/Lagos' })
+  @IsString()
+  @IsOptional()
+  timezone?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  logoUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  coverImageUrl?: string;
+
+  @ApiPropertyOptional({ example: '#6642c2' })
+  @IsString()
+  @IsOptional()
+  @Matches(/^#[0-9a-fA-F]{6}$/)
+  primaryColor?: string;
+
+  @ApiPropertyOptional({ example: 'NGN' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(3)
+  currency?: string;
+
+  @ApiPropertyOptional({ example: 7.5 })
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  @IsOptional()
+  taxRate?: number;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  taxId?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  receiptFooter?: string;
+
+  @ApiPropertyOptional({ example: 'Main outlet' })
+  @IsString()
+  @IsOptional()
+  outletName?: string;
+
+  @ApiPropertyOptional()
+  @IsString()
+  @IsOptional()
+  outletCode?: string;
 }
 
 export class CreateBusinessSettingsDto {

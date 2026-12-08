@@ -23,6 +23,15 @@ export class EmailService {
     return (await this.getAdapter()).name;
   }
 
+  async getConfigurationError(): Promise<string | null> {
+    const adapter = await this.getAdapter();
+    if (adapter.name === 'smtp') return 'SMTP email delivery is not implemented';
+    const apiKey =
+      (await this.platformConfig.get('RESEND_API_KEY')) ||
+      this.config.get<string>('RESEND_API_KEY', '');
+    return apiKey.trim() ? null : 'Resend API key is not configured';
+  }
+
   async send(message: EmailMessage) {
     const adapter = await this.getAdapter();
     return adapter.send(message);

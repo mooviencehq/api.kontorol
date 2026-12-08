@@ -10,6 +10,7 @@ import { StockTransaction } from './entities/stock-transaction.entity';
 import { CreateProductCommand, UpdateProductCommand, StockInCommand, StockOutCommand, StockTransferCommand, StockAdjustmentCommand, RecordDamagedGoodsCommand, RecordExpiredProductsCommand, ProductCreatedEvent, ProductUpdatedEvent, StockInRecordedEvent, StockOutRecordedEvent, StockTransferredEvent, StockAdjustedEvent } from './commands/create-product.command';
 import { GetProductsQuery, GetProductByIdQuery, SearchProductsQuery, GetLowStockProductsQuery, GetProductStockByBranchQuery, GetProductCategoriesQuery, GetProductBrandsQuery, GetProductUnitsQuery, GetProductsResult, GetProductByIdResult, SearchProductsResult, GetLowStockProductsResult, GetProductStockByBranchResult, GetProductCategoriesResult, GetProductBrandsResult, GetProductUnitsResult } from './queries/get-products.query';
 import { v4 as uuidv4 } from 'uuid';
+import { MissedSalesService } from '../missed-sales/missed-sales.service';
 
 @Injectable()
 export class ProductService {
@@ -26,6 +27,7 @@ export class ProductService {
     private unitRepo: Repository<ProductUnit>,
     @InjectRepository(StockTransaction)
     private stockTransactionRepo: Repository<StockTransaction>,
+    private readonly missedSalesService: MissedSalesService,
   ) {}
 
   // ─── Product CRUD ──────────────────────────────────────────────────────
@@ -96,7 +98,6 @@ export class ProductService {
     if (!product) {
       throw new NotFoundException('Product not found');
     }
-
     const updates: Partial<Product> = {};
 
     if (command.name !== undefined) updates.name = command.name;
@@ -174,6 +175,9 @@ export class ProductService {
     product.stockQty += command.quantity;
     product.costPrice = command.costPrice; // Update to latest cost (FIFO/LIFO logic can be added)
     await this.productRepo.save(product);
+    if (product.stockQty > 0) {
+      await this.missedSalesService.resolveProductMisses(command.tenantId, command.branchId, product);
+    }
 
     // Emit event
     this.emit(new StockInRecordedEvent(
@@ -336,6 +340,9 @@ export class ProductService {
     if (!product) {
       throw new NotFoundException('Product not found');
     }
+    if (Number(product.stockQty) + command.quantityChange < 0) {
+      throw new ConflictException('Stock adjustment cannot reduce inventory below zero');
+    }
 
     const transaction = (this.stockTransactionRepo as any).create({
       id: uuidv4(),
@@ -353,6 +360,9 @@ export class ProductService {
 
     product.stockQty += command.quantityChange;
     await this.productRepo.save(product);
+    if (product.stockQty > 0) {
+      await this.missedSalesService.resolveProductMisses(command.tenantId, command.branchId, product);
+    }
 
     // Emit event
     this.emit(new StockAdjustedEvent(
@@ -559,21 +569,25 @@ export class ProductService {
     }
 
     const [products, total] = await this.productRepo.findAndCount({
-      where: {
-        ...where,
-        ...(query.query.includes(' ') ? {
-          ['$or']: [
-            { name: Like(`%${query.query}%`) },
-            { sku: Like(`%${query.query}%`) },
-            { barcode: Like(`%${query.query}%`) },
-          ],
-        } : {
-          name: Like(`%${query.query}%`),
-        }),
-      },
+      where: [
+        { ...where, name: Like(`%${query.query}%`) },
+        { ...where, sku: Like(`%${query.query}%`) },
+        { ...where, barcode: Like(`%${query.query}%`) },
+      ],
       order: { stockQty: 'DESC' },
       take: query.limit,
     });
+
+    if (query.query.trim()) {
+      const branchId = query.branchId;
+      if (products.length === 0) {
+        await this.missedSalesService.recordSearch(query.tenantId, branchId, query.query, 'Not stocked');
+      } else if (products.every((product) => Number(product.stockQty) <= 0)) {
+        await this.missedSalesService.recordSearch(query.tenantId, branchId, query.query, 'Out of stock', products[0]);
+      } else {
+        await this.missedSalesService.resolveSearch(query.tenantId, branchId, query.query);
+      }
+    }
 
     return {
       products: products.map(p => ({

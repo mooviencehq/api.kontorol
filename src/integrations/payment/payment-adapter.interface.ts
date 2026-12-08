@@ -21,6 +21,7 @@ export interface PaymentAdapter {
     amount: number; // major units
     currency?: string;
     callbackUrl?: string;
+    reference?: string;
     metadata?: Record<string, any>;
   }): Promise<PaymentInitializeResult>;
 

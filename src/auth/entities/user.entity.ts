@@ -43,6 +43,10 @@ export class User {
   @Column({ type: 'simple-array', nullable: true })
   permissions: string[];
 
+  /** When set, this list replaces role permissions and may only narrow them. */
+  @Column({ type: 'simple-array', nullable: true })
+  permissionOverrides: string[] | null;
+
   @Column({ type: 'boolean', default: false })
   emailVerified: boolean = false;
 

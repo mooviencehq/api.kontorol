@@ -18,6 +18,8 @@ export class Customer {
   address?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })
   group?: string;
+  @Column({ type: 'uuid', nullable: true })
+  groupId?: string;
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true, default: 0 })
   creditLimit?: number;
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true, default: 0 })
@@ -28,6 +30,23 @@ export class Customer {
   notes?: string;
   @Column({ default: 'active' })
   status: string;
+  @CreateDateColumn()
+  createdAt: Date;
+  @UpdateDateColumn()
+  updatedAt: Date;
+}
+
+@Entity('customer_groups')
+@Index('idx_customer_groups_tenant_name', ['tenantId', 'name'], { unique: true })
+export class CustomerGroup {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+  @Column({ type: 'uuid' })
+  tenantId: string;
+  @Column({ type: 'varchar', length: 100 })
+  name: string;
+  @Column({ type: 'text', nullable: true })
+  description?: string;
   @CreateDateColumn()
   createdAt: Date;
   @UpdateDateColumn()

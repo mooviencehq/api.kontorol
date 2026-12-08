@@ -8,6 +8,8 @@ export class OnlineStoreConfig {
   tenantId?: string;
   @Column({ type: 'uuid', nullable: true })
   branchId?: string;
+  @Column({ type: 'uuid', nullable: true })
+  fulfilmentBranchId?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })
   storeName?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })

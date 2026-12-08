@@ -12,6 +12,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { v4 as uuidv4 } from "uuid";
 import { getPlanDefinition, normalizePlanName, PLAN_CATALOGUE, PlanName } from "../../core/plans/plans";
+import { CompleteBusinessOnboardingDto } from "./dto/create-business.dto";
 
 @Injectable()
 export class BusinessService {
@@ -75,6 +76,101 @@ export class BusinessService {
     const p = await this.profileRepo.findOne({ where: { tenantId } });
     if (!p) throw new NotFoundException("Business profile not found");
     return p;
+  }
+
+  async getOnboarding(tenantId: string): Promise<any> {
+    const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
+    if (!tenant) throw new NotFoundException("Business not found");
+    const [profile, outlet] = await Promise.all([
+      this.profileRepo.findOne({ where: { tenantId } }),
+      this.branchRepo.findOne({ where: { tenantId, isPrimary: true } as any }),
+    ]);
+    return { business: tenant, profile, outlet };
+  }
+
+  async completeOnboarding(
+    tenantId: string,
+    userId: string,
+    data: CompleteBusinessOnboardingDto,
+  ): Promise<any> {
+    return this.tenantRepo.manager.transaction(async (manager) => {
+      const tenants = manager.getRepository(Tenant);
+      const profiles = manager.getRepository(BusinessProfile);
+      const branches = manager.getRepository(Branch);
+      const tenant = await tenants.findOne({ where: { id: tenantId } });
+      if (!tenant) throw new NotFoundException("Business not found");
+
+      const profile = await profiles.findOne({ where: { tenantId } });
+      if (!profile) throw new NotFoundException("Business profile not found");
+
+      Object.assign(tenant, {
+        name: data.businessName.trim(),
+        legalName: data.legalName?.trim() || null,
+        description: data.description?.trim() || null,
+        email: data.email?.trim() || tenant.email,
+        phone: data.phone?.trim() || null,
+        logoUrl: data.logoUrl || null,
+        coverImageUrl: data.coverImageUrl || null,
+        currency: data.currency || tenant.currency || "NGN",
+        branding: JSON.stringify({
+          ...(tenant.branding ? JSON.parse(tenant.branding) : {}),
+          primaryColor: data.primaryColor || "#6642c2",
+        }),
+        onboardingCompleted: true,
+      });
+      await tenants.save(tenant);
+
+      Object.assign(profile, {
+        name: tenant.name,
+        legalName: tenant.legalName,
+        description: tenant.description,
+        email: tenant.email,
+        phone: tenant.phone,
+        address: data.address?.trim() || null,
+        city: data.city?.trim() || null,
+        state: data.state?.trim() || null,
+        country: data.country?.trim() || "Nigeria",
+        postalCode: data.postalCode?.trim() || null,
+        timezone: data.timezone || "Africa/Lagos",
+        logoUrl: tenant.logoUrl,
+        coverImageUrl: tenant.coverImageUrl,
+        updatedBy: userId,
+        metadata: JSON.stringify({
+          ...(profile.metadata ? JSON.parse(profile.metadata) : {}),
+          industry: data.industry?.trim() || "",
+          taxSettings: {
+            currency: tenant.currency,
+            taxRate: data.taxRate ?? 0,
+            taxId: data.taxId?.trim() || "",
+            timezone: data.timezone || "Africa/Lagos",
+          },
+          receiptSettings: { footer: data.receiptFooter?.trim() || "" },
+        }),
+      });
+      await profiles.save(profile);
+
+      let outlet = await branches.findOne({ where: { tenantId, isPrimary: true } as any });
+      if (!outlet) {
+        outlet = branches.create({ tenantId, isPrimary: true, active: true });
+      }
+      Object.assign(outlet, {
+        name: data.outletName?.trim() || "Main outlet",
+        code: data.outletCode?.trim() || "MAIN",
+        address: data.address?.trim() || null,
+        city: data.city?.trim() || null,
+        state: data.state?.trim() || null,
+        country: data.country?.trim() || "Nigeria",
+        postalCode: data.postalCode?.trim() || null,
+        phone: data.phone?.trim() || null,
+        email: tenant.email,
+        timezone: data.timezone || "Africa/Lagos",
+        isPrimary: true,
+        active: true,
+      });
+      await branches.save(outlet);
+
+      return { business: tenant, profile, outlet };
+    });
   }
 
   async updateProfile(tenantId: string, data: Partial<BusinessProfile>, userId?: string): Promise<BusinessProfile> {

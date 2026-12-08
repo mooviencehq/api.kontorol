@@ -11,7 +11,7 @@ import { TransformInterceptor } from '../../common/guards/transform.interceptor'
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { CashRegisterService } from './cash-register.service';
 import {
-  CreateCashRegisterDto, OpenSessionDto, CloseSessionDto, ReconcileSessionDto, CashRegisterQueryDto,
+  CreateCashRegisterDto, OpenSessionDto, CloseSessionDto, ReconcileSessionDto, CashRegisterQueryDto, RecordCashMovementDto,
 } from './cash-register.dto';
 
 interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
@@ -51,7 +51,7 @@ export class CashRegisterController {
   @ApiOperation({ summary: 'List cash sessions' })
   @ApiOkResponse({ description: 'Paginated sessions' })
   async list(@Query(ValidationPipe) query: CashRegisterQueryDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.findAll(query, user.tenantId);
+    const result = await this.service.findAll(query, user.tenantId, user.branchId);
     return {
       status: 'success', message: 'Cash sessions retrieved', data: result,
       meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
@@ -74,7 +74,7 @@ export class CashRegisterController {
   @ApiOperation({ summary: 'Close a session (computes expected from cash sales)' })
   @HttpCode(HttpStatus.OK)
   async close(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: CloseSessionDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.close(id, dto, user.tenantId, user.userId);
+    const result = await this.service.close(id, dto, user.tenantId, user.userId, user.branchId);
     return { status: 'success', message: 'Cash session closed', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -84,7 +84,7 @@ export class CashRegisterController {
   @ApiOperation({ summary: 'Reconcile a session against counted cash' })
   @HttpCode(HttpStatus.OK)
   async reconcile(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: ReconcileSessionDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.reconcile(id, dto, user.tenantId, user.userId);
+    const result = await this.service.reconcile(id, dto, user.tenantId, user.userId, user.branchId);
     return { status: 'success', message: 'Cash session reconciled', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -95,7 +95,7 @@ export class CashRegisterController {
   @ApiOkResponse({ description: 'Session' })
   @ApiNotFoundResponse({ description: 'Not found' })
   async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
-    const result = await this.service.findOne(id, user.tenantId);
+    const result = await this.service.findOne(id, user.tenantId, user.branchId);
     return { status: 'success', message: 'Cash session retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -105,8 +105,19 @@ export class CashRegisterController {
   @ApiOperation({ summary: 'Update an open session' })
   @ApiBody({ schema: { type: 'object', properties: { openedByName: { type: 'string' }, openingBalance: { type: 'number' }, notes: { type: 'string' } }, example: { openedByName: 'John', openingBalance: 1000, notes: 'Updated' } }, required: false })
   async update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: any, @CurrentUser() user: AuthUser) {
-    const result = await this.service.update(id, dto, user.tenantId);
+    const result = await this.service.update(id, dto, user.tenantId, user.branchId);
     return { status: 'success', message: 'Cash session updated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/movements')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER)
+  @Permissions('pos.cashRegisterManage')
+  @ApiOperation({ summary: 'Record a deposit or withdrawal on an open cash register' })
+  @ApiCreatedResponse({ description: 'Cash movement recorded and included in expected cash reconciliation' })
+  @HttpCode(HttpStatus.CREATED)
+  async recordMovement(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: RecordCashMovementDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.recordMovement(id, dto, user.tenantId, user.branchId, user.userId);
+    return { status: 'success', message: 'Cash movement recorded', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Delete(':id')
@@ -115,7 +126,7 @@ export class CashRegisterController {
   @ApiOperation({ summary: 'Delete a session' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
-    await this.service.remove(id, user.tenantId);
+    await this.service.remove(id, user.tenantId, user.branchId);
     return { status: 'success', message: 'Cash session deleted', meta: { timestamp: new Date().toISOString() } };
   }
 }

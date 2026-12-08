@@ -34,7 +34,7 @@ import { TransformInterceptor } from '../../common/guards/transform.interceptor'
 import { ApiResponseDto } from '../../common/dto/api-response.dto';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { ValidationPipe } from '@nestjs/common';
-import { CreateBusinessDto, InviteEmployeeDto, UpdateEmployeeDto } from './dto/create-business.dto';
+import { CompleteBusinessOnboardingDto, CreateBusinessDto, InviteEmployeeDto, UpdateEmployeeDto } from './dto/create-business.dto';
 
 @ApiTags('Business')
 @ApiBearerAuth()
@@ -109,6 +109,27 @@ export class BusinessController {
       data,
       meta: { timestamp: new Date().toISOString() },
     };
+  }
+
+  @Get('me/onboarding')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('tenant.view')
+  @ApiOperation({ summary: 'Get the current business onboarding profile' })
+  async getOnboarding(@CurrentUser() user: any) {
+    const data = await this.businessService.getOnboarding(user.tenantId);
+    return { status: 'success' as const, message: 'Business onboarding retrieved', data };
+  }
+
+  @Put('me/onboarding')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('tenant.manage')
+  @ApiOperation({ summary: 'Save the current business profile, branding, and primary outlet' })
+  async completeOnboarding(
+    @Body(ValidationPipe) dto: CompleteBusinessOnboardingDto,
+    @CurrentUser() user: any,
+  ) {
+    const data = await this.businessService.completeOnboarding(user.tenantId, user.userId, dto);
+    return { status: 'success' as const, message: 'Business setup saved', data };
   }
 
   @Get(':id')

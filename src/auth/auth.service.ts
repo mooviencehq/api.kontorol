@@ -36,6 +36,7 @@ export interface AuthIdentity {
   tenantId?: string;
   tenantSlug?: string;
   businessName?: string;
+  onboardingCompleted?: boolean;
   branchId?: string;
   mfaEnabled: boolean;
   mustChangePassword: boolean;
@@ -194,6 +195,7 @@ export class AuthService {
       trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
       ownerId: null,
       currency: 'NGN',
+      onboardingCompleted: false,
     });
 
     return tenantRepo.save(tenant);
@@ -549,10 +551,11 @@ export class AuthService {
       firstName: user.firstName,
       lastName: user.lastName,
       roles: user.roles,
-      permissions: user.permissions || [],
+      permissions: user.permissionOverrides ?? (user.permissions || []),
       tenantId: user.tenantId,
       tenantSlug: user.tenant?.slug,
       businessName: user.tenant?.name,
+      onboardingCompleted: user.tenant?.onboardingCompleted ?? true,
       branchId: user.branchId,
       mfaEnabled: user.mfaEnabled,
       mustChangePassword: Boolean(user.mustChangePassword),

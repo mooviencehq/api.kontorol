@@ -1,6 +1,7 @@
 import {
   CallHandler,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   NestInterceptor,
 } from '@nestjs/common';
@@ -21,12 +22,43 @@ export class TenantContextInterceptor implements NestInterceptor {
 
     if (user && user.tenantId) {
       if (request.body && typeof request.body === 'object') {
-        request.body.tenantId = request.body.tenantId || user.tenantId;
+        request.body.tenantId = user.tenantId;
       }
       if (request.query && typeof request.query === 'object') {
-        request.query.tenantId = request.query.tenantId || user.tenantId;
+        request.query.tenantId = user.tenantId;
       }
       request.tenantId = user.tenantId;
+
+      const bodyBranchId = request.body?.branchId;
+      const queryBranchId = request.query?.branchId;
+      if (bodyBranchId && queryBranchId && bodyBranchId !== queryBranchId) {
+        throw new ForbiddenException('Conflicting outlet selection');
+      }
+
+      const requestedBranchId = queryBranchId || bodyBranchId;
+      const tenantBranchIds: string[] = user.tenantBranchIds || [];
+      const assignedBranchIds: string[] | null = user.outletIds || null;
+      let branchId = requestedBranchId;
+
+      if (branchId && !tenantBranchIds.includes(branchId)) {
+        throw new ForbiddenException('Outlet does not belong to this business');
+      }
+      if (branchId && assignedBranchIds && !assignedBranchIds.includes(branchId)) {
+        throw new ForbiddenException('You are not assigned to this outlet');
+      }
+
+      if (!branchId && assignedBranchIds?.length) {
+        branchId = assignedBranchIds.includes(user.branchId)
+          ? user.branchId
+          : assignedBranchIds[0];
+      }
+
+      if (branchId) {
+        if (request.body && typeof request.body === 'object') request.body.branchId = branchId;
+        if (request.query && typeof request.query === 'object') request.query.branchId = branchId;
+        request.branchId = branchId;
+        user.activeBranchId = branchId;
+      }
     }
 
     return next.handle();

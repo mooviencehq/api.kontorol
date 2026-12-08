@@ -27,6 +27,7 @@ export class PaystackAdapter implements PaymentAdapter {
     amount: number;
     currency?: string;
     callbackUrl?: string;
+    reference?: string;
     metadata?: Record<string, any>;
   }): Promise<PaymentInitializeResult> {
     const res = await fetch(`${this.baseUrl}/transaction/initialize`, {
@@ -37,6 +38,7 @@ export class PaystackAdapter implements PaymentAdapter {
         amount: Math.round(params.amount * 100), // kobo
         currency: params.currency || 'NGN',
         callback_url: params.callbackUrl,
+        reference: params.reference,
         metadata: params.metadata,
       }),
     });

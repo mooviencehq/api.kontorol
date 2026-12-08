@@ -9,6 +9,8 @@ import { ConfigService } from '@nestjs/config';
 import { JwtPayload } from './interfaces/jwt-payload.interface';
 import { User, RefreshToken } from './entities/user.entity';
 import { getAccessTokenExpiry, getAccessTokenExpiryOptions, expiryToSeconds } from './jwt.config';
+import { UserOutletAssignment } from '../modules/team/user-outlet-assignment.entity';
+import { Branch } from '../tenant/entities/tenant.entity';
 
 export interface TokenPair {
   accessToken: string;
@@ -79,6 +81,10 @@ export class TokensService {
     private refreshTokenRepo: Repository<RefreshToken>,
     @InjectRepository(User)
     private userRepo: Repository<User>,
+    @InjectRepository(UserOutletAssignment)
+    private outletAssignmentRepo: Repository<UserOutletAssignment>,
+    @InjectRepository(Branch)
+    private branchRepo: Repository<Branch>,
     private configService: ConfigService,
   ) {}
 
@@ -125,7 +131,7 @@ export class TokensService {
       firstName: user.firstName,
       lastName: user.lastName,
       roles: user.roles,
-      permissions: user.permissions || [],
+      permissions: user.permissionOverrides ?? (user.permissions || []),
       tenantId: user.tenantId,
       tenantSlug: user.tenant?.slug,
       businessName: user.tenant?.name,
@@ -214,10 +220,33 @@ export class TokensService {
   /**
    * Load the user behind a JWT, including the tenant needed for scoping.
    */
-  async validateUser(userId: string): Promise<User | null> {
-    return this.userRepo.findOne({
+  async validateUser(userId: string): Promise<(User & {
+    allowedBranchIds: string[] | null;
+    outletRestricted: boolean;
+    tenantBranchIds: string[];
+  }) | null> {
+    const user = await this.userRepo.findOne({
       where: { id: userId },
       relations: ['tenant'],
+    });
+    if (!user) return null;
+
+    const assignments = user.tenantId
+      ? await this.outletAssignmentRepo.find({ where: { tenantId: user.tenantId, userId: user.id } })
+      : [];
+    const tenantBranches = user.tenantId
+      ? await this.branchRepo.find({ where: { tenantId: user.tenantId }, select: { id: true } })
+      : [];
+    const assignedIds = assignments.length
+      ? assignments.map((assignment) => assignment.branchId)
+      : user.branchId
+        ? [user.branchId]
+        : null;
+
+    return Object.assign(user, {
+      allowedBranchIds: assignedIds,
+      outletRestricted: assignedIds !== null,
+      tenantBranchIds: tenantBranches.map((branch) => branch.id),
     });
   }
 

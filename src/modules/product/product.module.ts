@@ -28,6 +28,9 @@ import { ProductCategory } from './entities/product-category.entity';
 import { ProductBrand } from './entities/product-brand.entity';
 import { ProductUnit } from './entities/product-unit.entity';
 import { StockTransaction } from './entities/stock-transaction.entity';
+import { InventoryCount, InventoryCountLine } from './entities/inventory-count.entity';
+import { ProductWorkflowService } from './product-workflow.service';
+import { Branch } from '../../tenant/entities/tenant.entity';
 import { CreateProductCommand } from './commands/create-product.command';
 import { UpdateProductCommand } from './commands/create-product.command';
 import { StockInCommand } from './commands/create-product.command';
@@ -41,6 +44,7 @@ import { GetLowStockProductsQuery } from './queries/get-products.query';
 import { GetProductCategoriesQuery } from './queries/get-products.query';
 import { GetProductBrandsQuery } from './queries/get-products.query';
 import { GetProductUnitsQuery } from './queries/get-products.query';
+import { MissedSalesModule } from '../missed-sales/missed-sales.module';
 
 @Module({
   imports: [
@@ -53,11 +57,16 @@ import { GetProductUnitsQuery } from './queries/get-products.query';
       ProductBrand,
       ProductUnit,
       StockTransaction,
+      InventoryCount,
+      InventoryCountLine,
+      Branch,
     ]),
+    MissedSalesModule,
   ],
   controllers: [ProductController],
   providers: [
     ProductService,
+    ProductWorkflowService,
     CreateProductHandler,
     UpdateProductHandler,
     StockInHandler,

@@ -11,6 +11,7 @@ import { TenantContextInterceptor } from './common/interceptors/tenant-context.i
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     logger: ['error', 'warn', 'log', 'debug'],
+    rawBody: true,
   });
 
   // Cookies carry the httpOnly refresh token, so they must be parsed.
@@ -73,7 +74,7 @@ All endpoints (except /auth/*) require a Bearer JWT token in the Authorization h
 
 ## Multi-Tenancy
 
-Every request is scoped to a tenant. The tenant context is extracted from the JWT token or the request body/query parameters.
+Business requests are scoped to the tenant in the authenticated JWT. Client-supplied tenant IDs in request bodies and query parameters are ignored.
 
 ## Unified Response Pattern
 

@@ -11,7 +11,10 @@ import { TransformInterceptor } from '../../common/guards/transform.interceptor'
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { FinanceService } from './finance.service';
 import {
-  CreateFinanceDto, UpdateFinanceDto, FinanceQueryDto, FinanceReportQueryDto,
+  CreateBankStatementDto, CreateBankTransactionDto, CreateFinanceDto,
+  CreateJournalEntryDto, FinanceQueryDto, FinanceReportQueryDto,
+  MatchBankTransactionDto, UnmatchBankTransactionDto, UpdateFinanceDto,
+  UpdateJournalEntryDto,
 } from './finance.dto';
 
 interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
@@ -76,6 +79,137 @@ export class FinanceController {
   async incomeBySource(@Query(ValidationPipe) query: FinanceReportQueryDto, @CurrentUser() user: AuthUser) {
     const result = await this.service.incomeBySource(query, user.tenantId);
     return { status: 'success', message: 'Income by source retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('journal-entries')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.create')
+  @ApiOperation({ summary: 'Create a journal entry draft' })
+  @HttpCode(HttpStatus.CREATED)
+  async createJournalEntry(@Body(ValidationPipe) dto: CreateJournalEntryDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.createJournalEntry(dto, user.tenantId, user.branchId, user.userId);
+    return { status: 'success', message: 'Journal draft created', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('journal-entries')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT, BusinessRole.AUDITOR)
+  @Permissions('expenses.view')
+  @ApiOperation({ summary: 'List tenant journal entries' })
+  async listJournalEntries(@Query() query: any, @CurrentUser() user: AuthUser) {
+    const result = await this.service.listJournalEntries(query, user.tenantId);
+    return { status: 'success', message: 'Journal entries retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('journal-entries/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT, BusinessRole.AUDITOR)
+  @Permissions('expenses.view')
+  @ApiOperation({ summary: 'Get a journal entry and its lines' })
+  async getJournalEntry(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.getJournalEntry(id, user.tenantId);
+    return { status: 'success', message: 'Journal entry retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Put('journal-entries/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.edit')
+  @ApiOperation({ summary: 'Update a journal draft; posted entries cannot be changed' })
+  async updateJournalEntry(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) dto: UpdateJournalEntryDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.updateJournalEntry(id, dto, user.tenantId);
+    return { status: 'success', message: 'Journal draft updated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('journal-entries/:id/post')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.edit')
+  @ApiOperation({ summary: 'Post a balanced journal draft' })
+  async postJournalEntry(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.postJournalEntry(id, user.tenantId, user.userId);
+    return { status: 'success', message: 'Journal entry posted', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Delete('journal-entries/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.delete')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async removeJournalEntry(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    await this.service.removeJournalEntry(id, user.tenantId);
+    return { status: 'success', message: 'Journal draft deleted', meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('bank-statements')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.edit')
+  @ApiOperation({ summary: 'Create a tenant bank statement' })
+  @HttpCode(HttpStatus.CREATED)
+  async createBankStatement(@Body(ValidationPipe) dto: CreateBankStatementDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.createBankStatement(dto, user.tenantId, user.branchId, user.userId);
+    return { status: 'success', message: 'Bank statement created', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('bank-statements')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT, BusinessRole.AUDITOR)
+  @Permissions('expenses.view')
+  @ApiOperation({ summary: 'List tenant bank statements' })
+  async listBankStatements(@CurrentUser() user: AuthUser) {
+    const result = await this.service.listBankStatements(user.tenantId);
+    return { status: 'success', message: 'Bank statements retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('bank-statements/:id/transactions')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.edit')
+  @HttpCode(HttpStatus.CREATED)
+  async createBankTransaction(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) dto: CreateBankTransactionDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.createBankTransaction(id, dto, user.tenantId, user.userId);
+    return { status: 'success', message: 'Bank transaction imported as unmatched', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('bank-statements/:id/transactions')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT, BusinessRole.AUDITOR)
+  @Permissions('expenses.view')
+  async listBankTransactions(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.listBankTransactions(id, user.tenantId);
+    return { status: 'success', message: 'Bank transactions retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('bank-transactions/:id/match')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.edit')
+  async reconcileBankTransaction(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) dto: MatchBankTransactionDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.reconcileBankTransaction(id, dto, user.tenantId, user.userId);
+    return { status: 'success', message: 'Bank transaction matched', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('bank-transactions/:id/unmatch')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.edit')
+  async unmatchBankTransaction(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) dto: UnmatchBankTransactionDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.unmatchBankTransaction(id, dto, user.tenantId, user.userId);
+    return { status: 'success', message: 'Bank transaction marked unmatched', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('bank-transactions/:id/audit')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT, BusinessRole.AUDITOR)
+  @Permissions('expenses.view')
+  async bankTransactionAudit(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.bankTransactionAudit(id, user.tenantId);
+    return { status: 'success', message: 'Reconciliation audit retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get(':id')

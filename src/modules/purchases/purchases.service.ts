@@ -8,6 +8,7 @@ import { PurchaseOrder, PurchaseItem } from './entities';
 import { Product } from '../product/entities/product.entity';
 import { StockTransaction } from '../product/entities/stock-transaction.entity';
 import { Supplier } from '../suppliers/entities';
+import { MissedSalesService } from '../missed-sales/missed-sales.service';
 import {
   CreatePurchasesDto, UpdatePurchasesDto, ReceivePurchaseDto, PurchasesQueryDto,
 } from './purchases.dto';
@@ -22,6 +23,7 @@ export class PurchasesService {
     @InjectRepository(Product) private productRepo: Repository<Product>,
     @InjectRepository(Supplier) private supplierRepo: Repository<Supplier>,
     private dataSource: DataSource,
+    private readonly missedSalesService: MissedSalesService,
   ) {}
 
   async create(dto: CreatePurchasesDto, tenantId?: string, branchId?: string, userId?: string): Promise<any> {
@@ -246,6 +248,16 @@ export class PurchasesService {
       if (dto.notes) po.notes = `${po.notes ? po.notes + ' | ' : ''}${dto.notes}`;
       await manager.save(po);
     });
+
+    for (const receivedLine of receivedLines) {
+      if (!receivedLine.productId) continue;
+      const product = await this.productRepo.findOne({
+        where: { id: receivedLine.productId, tenantId } as any,
+      });
+      if (product && tenantId && Number(product.stockQty) > 0) {
+        await this.missedSalesService.resolveProductMisses(tenantId, po.branchId, product);
+      }
+    }
 
     const updated = await this.findOne(id, tenantId);
     return { record: updated, receivedValue: this.round(receivedValue), lines: receivedLines };

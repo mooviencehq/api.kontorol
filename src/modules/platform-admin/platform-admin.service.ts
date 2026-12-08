@@ -1,6 +1,6 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Like, In } from 'typeorm';
+import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { Tenant } from '../../tenant/entities/tenant.entity';
 import { User } from '../../auth/entities/user.entity';
@@ -35,6 +35,59 @@ export class PlatformAdminService {
       .skip((page - 1) * limit)
       .take(limit)
       .getManyAndCount();
+
+    return { items, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
+  }
+
+  async listUsers(query: any = {}): Promise<any> {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    const qb = this.userRepo.createQueryBuilder('user')
+      .leftJoin('user.tenant', 'tenant')
+      .select([
+        'user.id',
+        'user.email',
+        'user.firstName',
+        'user.lastName',
+        'user.roles',
+        'user.emailVerified',
+        'user.mfaEnabled',
+        'user.suspended',
+        'user.tenantId',
+        'user.createdAt',
+        'user.lastLoginAt',
+        'tenant.id',
+        'tenant.name',
+      ]);
+
+    if (query.search) {
+      const search = `%${String(query.search).trim().toLowerCase()}%`;
+      qb.andWhere(
+        '(LOWER(user.email) LIKE :search OR LOWER(user.firstName) LIKE :search OR LOWER(user.lastName) LIKE :search OR LOWER(tenant.name) LIKE :search)',
+        { search },
+      );
+    }
+
+    const [users, total] = await qb
+      .orderBy('user.createdAt', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+
+    const items = users.map((user) => ({
+      id: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      roles: user.roles,
+      emailVerified: user.emailVerified,
+      mfaEnabled: user.mfaEnabled,
+      suspended: user.suspended,
+      tenantId: user.tenantId,
+      tenantName: user.tenant?.name ?? null,
+      createdAt: user.createdAt,
+      lastLoginAt: user.lastLoginAt,
+    }));
 
     return { items, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
   }
@@ -91,6 +144,64 @@ export class PlatformAdminService {
       users: { total: totalUsers },
       supportTickets: { total: totalTickets, open: openTickets },
       generatedAt: new Date().toISOString(),
+    };
+  }
+
+  async analytics(): Promise<any> {
+    const now = new Date();
+    const last30Days = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const previous30Days = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
+    const [totalTenants, activeTenants, trialTenants, suspendedTenants, totalUsers, activeUsers, suspendedUsers,
+      totalTickets, ticketStatuses, newTenants, priorNewTenants, newUsers, priorNewUsers] = await Promise.all([
+      this.tenantRepo.count(),
+      this.tenantRepo.count({ where: { active: true } as any }),
+      this.tenantRepo.count({ where: { trial: true } as any }),
+      this.tenantRepo.count({ where: { status: 'suspended' } as any }),
+      this.userRepo.count(),
+      this.userRepo.count({ where: { suspended: false } as any }),
+      this.userRepo.count({ where: { suspended: true } as any }),
+      this.ticketRepo.count(),
+      this.ticketRepo.createQueryBuilder('ticket')
+        .select('ticket.status', 'status')
+        .addSelect('COUNT(ticket.id)', 'count')
+        .groupBy('ticket.status')
+        .getRawMany(),
+      this.tenantRepo.createQueryBuilder('tenant')
+        .where('tenant.createdAt >= :since', { since: last30Days }).getCount(),
+      this.tenantRepo.createQueryBuilder('tenant')
+        .where('tenant.createdAt >= :from AND tenant.createdAt < :to', { from: previous30Days, to: last30Days }).getCount(),
+      this.userRepo.createQueryBuilder('user')
+        .where('user.createdAt >= :since', { since: last30Days }).getCount(),
+      this.userRepo.createQueryBuilder('user')
+        .where('user.createdAt >= :from AND user.createdAt < :to', { from: previous30Days, to: last30Days }).getCount(),
+    ]);
+
+    const ticketsByStatus = Object.fromEntries(
+      ticketStatuses.map((row: { status: string; count: string }) => [row.status || 'unknown', Number(row.count)]),
+    );
+
+    return {
+      tenants: {
+        total: totalTenants,
+        active: activeTenants,
+        trial: trialTenants,
+        suspended: suspendedTenants,
+        createdLast30Days: newTenants,
+        createdPrevious30Days: priorNewTenants,
+      },
+      users: {
+        total: totalUsers,
+        active: activeUsers,
+        suspended: suspendedUsers,
+        createdLast30Days: newUsers,
+        createdPrevious30Days: priorNewUsers,
+      },
+      supportTickets: {
+        total: totalTickets,
+        open: ticketsByStatus.open ?? 0,
+        byStatus: ticketsByStatus,
+      },
+      generatedAt: now.toISOString(),
     };
   }
 

@@ -12,6 +12,14 @@ export class MissedSale {
   productId?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })
   productName?: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  searchTerm?: string;
+  @Column({ type: 'varchar', length: 50, nullable: true })
+  missType?: string;
+  @Column({ type: 'int', nullable: false, default: 1 })
+  occurrenceCount: number;
+  @Column({ type: 'timestamp', nullable: true })
+  lastSearchedAt?: Date;
   @Column({ type: 'int', nullable: true, default: 1 })
   quantity?: number;
   @Column({ type: 'varchar', length: 255, nullable: true })

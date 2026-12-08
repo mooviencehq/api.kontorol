@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsIn } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsIn, Min, MaxLength } from 'class-validator';
 
 export class CreateCustomersDto {
   @IsOptional()
@@ -16,6 +16,9 @@ export class CreateCustomersDto {
   @IsOptional()
   @IsString()
   group?: string;
+  @IsOptional()
+  @IsUUID()
+  groupId?: string;
   @IsOptional()
   @IsNumber()
   creditLimit?: number;
@@ -49,6 +52,9 @@ export class UpdateCustomersDto {
   @IsOptional()
   @IsString()
   group?: string;
+  @IsOptional()
+  @IsUUID()
+  groupId?: string;
   @IsOptional()
   @IsNumber()
   creditLimit?: number;
@@ -105,4 +111,25 @@ export class CustomersQueryDto {
   @IsOptional()
   @IsUUID()
   branchId?: string;
+}
+
+export class CreateCustomerGroupDto {
+  @IsString()
+  @MaxLength(100)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  description?: string;
+}
+
+export class UpdateCustomerGroupDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  description?: string;
 }

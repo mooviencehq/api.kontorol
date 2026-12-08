@@ -62,6 +62,29 @@ export class OrdersController {
     return { status: 'success', message: 'Order status updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
+  @Get(':id/status-notifications')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.AUDITOR, BusinessRole.SALES_REPRESENTATIVE)
+  @Permissions('orders.view')
+  @ApiOperation({ summary: 'View delivery status and errors for order status emails' })
+  async statusNotifications(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.listStatusNotifications(id, user.tenantId);
+    return { status: 'success', message: 'Order status notifications retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/status-notifications/:status/retry')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('orders.edit')
+  @ApiOperation({ summary: 'Retry a failed order status email' })
+  @HttpCode(HttpStatus.OK)
+  async retryStatusNotification(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('status') status: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.retryStatusNotification(id, status, user.tenantId);
+    return { status: 'success', message: 'Order status notification retry processed', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
   @Post(':id/cancel')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
   @Permissions('orders.cancel')

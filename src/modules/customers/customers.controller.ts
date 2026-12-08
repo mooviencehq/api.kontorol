@@ -12,6 +12,7 @@ import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter'
 import { CustomersService } from './customers.service';
 import {
   CreateCustomersDto, UpdateCustomersDto, AdjustCreditDto, CustomersQueryDto,
+  CreateCustomerGroupDto, UpdateCustomerGroupDto,
 } from './customers.dto';
 
 interface AuthUser {
@@ -27,6 +28,43 @@ interface AuthUser {
 @Controller('customers')
 export class CustomersController {
   constructor(private readonly service: CustomersService) {}
+
+  @Post('groups')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('customers.create')
+  @ApiOperation({ summary: 'Create a tenant-scoped customer group' })
+  @HttpCode(HttpStatus.CREATED)
+  async createGroup(@Body(ValidationPipe) dto: CreateCustomerGroupDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.createGroup(dto, user.tenantId);
+    return { status: 'success', message: 'Customer group created', data: result };
+  }
+
+  @Get('groups')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.SALES_REPRESENTATIVE, BusinessRole.AUDITOR)
+  @Permissions('customers.view')
+  @ApiOperation({ summary: 'List tenant-scoped customer groups' })
+  async listGroups(@CurrentUser() user: AuthUser) {
+    const result = await this.service.listGroups(user.tenantId);
+    return { status: 'success', message: 'Customer groups retrieved', data: result };
+  }
+
+  @Put('groups/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('customers.edit')
+  @ApiOperation({ summary: 'Update a customer group' })
+  async updateGroup(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateCustomerGroupDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.updateGroup(id, dto, user.tenantId);
+    return { status: 'success', message: 'Customer group updated', data: result };
+  }
+
+  @Delete('groups/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('customers.delete')
+  @ApiOperation({ summary: 'Delete an unassigned customer group' })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteGroup(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    await this.service.deleteGroup(id, user.tenantId);
+  }
 
   @Post()
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.SALES_REPRESENTATIVE)

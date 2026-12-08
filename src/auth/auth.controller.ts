@@ -525,6 +525,7 @@ export class AuthController {
       tenantId: identity.tenantId,
       tenantSlug: identity.tenantSlug,
       businessName: identity.businessName,
+      onboardingCompleted: identity.onboardingCompleted,
       branchId: (identity as any).branchId,
       mfaEnabled: identity.mfaEnabled,
       mustChangePassword: identity.mustChangePassword,

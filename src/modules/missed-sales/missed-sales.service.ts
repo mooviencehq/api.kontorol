@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, In } from 'typeorm';
+import { Repository, DataSource, In, IsNull } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { MissedSale } from './entities';
 import { Product } from '../product/entities/product.entity';
@@ -40,6 +40,76 @@ export class MissedSalesService {
       status: dto.status || 'active',
     } as any);
     return this.missedSaleRepo.save(rec as any);
+  }
+
+  async recordSearch(
+    tenantId: string,
+    branchId: string | undefined,
+    searchTerm: string,
+    missType: 'Not stocked' | 'Out of stock',
+    product?: Product,
+  ): Promise<void> {
+    const term = searchTerm.trim().replace(/\s+/g, ' ').slice(0, 255).toLocaleLowerCase();
+    if (!term) return;
+    const branchFilter = branchId ? { branchId } : { branchId: IsNull() };
+    const existing = await this.missedSaleRepo.findOne({
+      where: { tenantId, ...branchFilter, searchTerm: term, missType, status: 'active' },
+    });
+    const now = new Date();
+    if (existing) {
+      existing.occurrenceCount = Number(existing.occurrenceCount || 0) + 1;
+      existing.lastSearchedAt = now;
+      if (product) {
+        existing.productId = product.id;
+        existing.productName = product.name;
+      }
+      await this.missedSaleRepo.save(existing);
+      return;
+    }
+
+    await this.missedSaleRepo.save(this.missedSaleRepo.create({
+      tenantId,
+      branchId,
+      searchTerm: term,
+      missType,
+      reason: missType,
+      productId: product?.id,
+      productName: product?.name,
+      quantity: 1,
+      occurrenceCount: 1,
+      lastSearchedAt: now,
+      matched: Boolean(product),
+      status: 'active',
+    }));
+  }
+
+  async resolveSearch(tenantId: string, branchId: string | undefined, searchTerm: string): Promise<void> {
+    const term = searchTerm.trim().replace(/\s+/g, ' ').slice(0, 255).toLocaleLowerCase();
+    if (!term) return;
+    const branchFilter = branchId ? { branchId } : { branchId: IsNull() };
+    await this.missedSaleRepo.update(
+      { tenantId, ...branchFilter, searchTerm: term, status: 'active' },
+      { status: 'resolved', matched: true },
+    );
+  }
+
+  async resolveProductMisses(tenantId: string, branchId: string | undefined, product: Product): Promise<void> {
+    const branchFilter = branchId ? { branchId } : { branchId: IsNull() };
+    const searchTerm = product.name.trim().replace(/\s+/g, ' ').slice(0, 255).toLocaleLowerCase();
+    const misses = await this.missedSaleRepo.find({
+      where: [
+        { tenantId, ...branchFilter, productId: product.id, status: 'active' },
+        { tenantId, ...branchFilter, searchTerm, status: 'active' },
+      ],
+    });
+    if (!misses.length) return;
+    await this.missedSaleRepo.save(misses.map((miss) => ({
+      ...miss,
+      productId: product.id,
+      productName: product.name,
+      status: 'resolved',
+      matched: true,
+    })));
   }
 
   async findAll(query: any = {}, tenantId?: string): Promise<any> {
@@ -137,19 +207,24 @@ export class MissedSalesService {
   }
 
   async stats(query: any = {}, tenantId?: string): Promise<any> {
-    const where: any = { tenantId };
-    if (query.branchId) where.branchId = query.branchId;
-
-    const total = await this.missedSaleRepo.count({ where });
-    const matched = await this.missedSaleRepo.count({ where: { ...where, matched: true } });
+    const summary = await this.missedSaleRepo
+      .createQueryBuilder('m')
+      .select('COALESCE(SUM(COALESCE(m.occurrenceCount, 1)), 0)', 'total')
+      .addSelect('COALESCE(SUM(CASE WHEN m.matched = true THEN COALESCE(m.occurrenceCount, 1) ELSE 0 END), 0)', 'matched')
+      .where('m.tenantId = :tenantId', { tenantId })
+      .andWhere(query.branchId ? 'm.branchId = :branchId' : '1 = 1', query.branchId ? { branchId: query.branchId } : {})
+      .getRawOne();
+    const total = Number(summary?.total || 0);
+    const matched = Number(summary?.matched || 0);
     const unmatched = total - matched;
 
     // by reason
     const rows = await this.missedSaleRepo
       .createQueryBuilder('m')
       .select('m.reason', 'reason')
-      .addSelect('COUNT(m.id)', 'count')
+      .addSelect('SUM(COALESCE(m.occurrenceCount, 1))', 'count')
       .where('m.tenantId = :tenantId', { tenantId })
+      .andWhere(query.branchId ? 'm.branchId = :branchId' : '1 = 1', query.branchId ? { branchId: query.branchId } : {})
       .groupBy('m.reason')
       .getRawMany();
     const byReason = rows.map((r) => ({ reason: r.reason || 'unspecified', count: Number(r.count || 0) }));
@@ -159,9 +234,10 @@ export class MissedSalesService {
       .createQueryBuilder('m')
       .select('m.productId', 'productId')
       .addSelect('m.productName', 'productName')
-      .addSelect('COALESCE(SUM(m.quantity), 0)', 'quantity')
-      .addSelect('COUNT(m.id)', 'count')
+      .addSelect('COALESCE(SUM(COALESCE(m.occurrenceCount, m.quantity, 1)), 0)', 'quantity')
+      .addSelect('SUM(COALESCE(m.occurrenceCount, 1))', 'count')
       .where('m.tenantId = :tenantId', { tenantId })
+      .andWhere(query.branchId ? 'm.branchId = :branchId' : '1 = 1', query.branchId ? { branchId: query.branchId } : {})
       .andWhere('m.productId IS NOT NULL')
       .groupBy('m.productId')
       .addGroupBy('m.productName')

@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsDateString, IsIn } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsDateString, IsIn, IsPositive, MinLength } from 'class-validator';
 
 export class CreateCashRegisterDto {
   @IsOptional()
@@ -13,6 +13,9 @@ export class CreateCashRegisterDto {
   @IsOptional()
   @IsString()
   notes?: string;
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
 }
 
 export class OpenSessionDto {
@@ -27,6 +30,22 @@ export class OpenSessionDto {
   @IsOptional()
   @IsString()
   notes?: string;
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
+}
+
+export class RecordCashMovementDto {
+  @IsIn(['deposit', 'withdrawal'])
+  type: 'deposit' | 'withdrawal';
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsPositive()
+  amount: number;
+
+  @IsString()
+  @MinLength(1)
+  reason: string;
 }
 
 export class CloseSessionDto {

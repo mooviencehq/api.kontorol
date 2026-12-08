@@ -11,6 +11,7 @@ import { TenantModule } from './tenant/tenant.module';
 import { BusinessModule } from './modules/business/business.module';
 import { ProductModule } from './modules/product/product.module';
 import { PosModule } from './modules/pos/pos.module';
+import { OfflinePosModule } from './modules/offline-pos/offline-pos.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
@@ -41,6 +42,14 @@ import { getAccessTokenExpiryOptions, getJwtSecret } from './auth/jwt.config';
 import { CreateVerificationCodes1796195350338 } from './database/migrations/1796195350338-create-verification-codes';
 import { AddSecurityFields1796195400000 } from './database/migrations/1796195400000-add-security-fields';
 import { AddUserBranch1796195500000 } from './database/migrations/1796195500000-add-user-branch';
+import { AddBusinessOnboarding1796195600000 } from './database/migrations/1796195600000-add-business-onboarding';
+import { AddOnlineStoreFulfilment1796195700000 } from './database/migrations/1796195700000-add-online-store-fulfilment';
+import { AddMissedSaleSearchTracking1796195800000 } from './database/migrations/1796195800000-add-missed-sale-search-tracking';
+import { CreateOfflinePosSync1796195900000 } from './database/migrations/1796195900000-create-offline-pos-sync';
+import { CreateOrderStatusEmailOutbox1796196000000 } from './database/migrations/1796196000000-create-order-status-email-outbox';
+import { AddInventoryCustomerCashWorkflows1796196100000 } from './database/migrations/1796196100000-add-inventory-customer-cash-workflows';
+import { AddFinanceReportWorkflows1796196200000 } from './database/migrations/1796196200000-add-finance-report-workflows';
+import { AddTeamOutletPermissions1796196300000 } from './database/migrations/1796196300000-add-team-outlet-permissions';
 
 @Module({
   imports: [
@@ -63,7 +72,19 @@ import { AddUserBranch1796195500000 } from './database/migrations/1796195500000-
         database: configService.get('DB_NAME', 'kontorol'),
         autoLoadEntities: true,
         synchronize: configService.get('NODE_ENV') !== 'production',
-        migrations: [CreateVerificationCodes1796195350338, AddSecurityFields1796195400000, AddUserBranch1796195500000],
+        migrations: [
+          CreateVerificationCodes1796195350338,
+          AddSecurityFields1796195400000,
+          AddUserBranch1796195500000,
+          AddBusinessOnboarding1796195600000,
+          AddOnlineStoreFulfilment1796195700000,
+          AddMissedSaleSearchTracking1796195800000,
+          CreateOfflinePosSync1796195900000,
+          CreateOrderStatusEmailOutbox1796196000000,
+          AddInventoryCustomerCashWorkflows1796196100000,
+          AddFinanceReportWorkflows1796196200000,
+          AddTeamOutletPermissions1796196300000,
+        ],
         migrationsRun: configService.get('NODE_ENV') === 'production',
         logging: configService.get('NODE_ENV') === 'development',
         retryAttempts: 3,
@@ -93,6 +114,7 @@ import { AddUserBranch1796195500000 } from './database/migrations/1796195500000-
     BusinessModule,
     ProductModule,
     PosModule,
+    OfflinePosModule,
     OrdersModule,
     CustomersModule,
     SuppliersModule,

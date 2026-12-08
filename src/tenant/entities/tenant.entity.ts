@@ -54,6 +54,9 @@ export class Tenant {
   @Column({ type: 'boolean', default: true })
   active: boolean = true;
 
+  @Column({ type: 'boolean', default: true })
+  onboardingCompleted: boolean = true;
+
   @Column({ type: 'boolean', default: false })
   trial: boolean = false;
 
@@ -306,6 +309,7 @@ export function mapTenantFromDatabase(row: Record<string, any>): Tenant {
     coverImageUrl: row.coverImageUrl,
     plan: row.plan,
     active: row.active,
+    onboardingCompleted: row.onboardingCompleted ?? true,
     trial: row.trial,
     trialEndsAt: row.trialEndsAt,
     subscriptionEndsAt: row.subscriptionEndsAt,
