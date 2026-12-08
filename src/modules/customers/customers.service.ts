@@ -7,13 +7,15 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, Like, DataSource } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
-import { Customer, CustomerLedger } from './entities';
+import { Customer, CustomerLedger, CustomerGroup } from './entities';
 import { Order } from '../orders/entities';
 import {
   CreateCustomersDto,
   UpdateCustomersDto,
   AdjustCreditDto,
   CustomersQueryDto,
+  CreateCustomerGroupDto,
+  UpdateCustomerGroupDto,
 } from './customers.dto';
 
 @Injectable()
@@ -21,6 +23,7 @@ export class CustomersService {
   constructor(
     @InjectRepository(Customer) private customerRepo: Repository<Customer>,
     @InjectRepository(CustomerLedger) private ledgerRepo: Repository<CustomerLedger>,
+    @InjectRepository(CustomerGroup) private groupRepo: Repository<CustomerGroup>,
     @InjectRepository(Order) private orderRepo: Repository<Order>,
     private dataSource: DataSource,
   ) {}
@@ -38,6 +41,7 @@ export class CustomersService {
     }
 
     const openingBalance = Number(dto.balance || 0);
+    const group = dto.groupId ? await this.findGroupOrFail(dto.groupId, tenantId) : undefined;
     if (dto.creditLimit !== undefined && openingBalance > Number(dto.creditLimit)) {
       throw new BadRequestException('Opening balance exceeds the credit limit');
     }
@@ -47,6 +51,8 @@ export class CustomersService {
       tenantId,
       branchId,
       ...dto,
+      groupId: group?.id,
+      group: group?.name || dto.group,
       email: dto.email?.toLowerCase().trim(),
       creditLimit: Number(dto.creditLimit || 0),
       balance: openingBalance,
@@ -133,8 +139,19 @@ export class CustomersService {
     }
 
     // Balance is only mutable through the credit ledger, never by direct edit.
-    const { balance, ...safeDto } = dto as any;
+    const { balance, groupId, ...safeDto } = dto as any;
     Object.assign(customer, safeDto);
+    if (groupId !== undefined) {
+      if (groupId === null) {
+        customer.groupId = undefined;
+      } else {
+        const group = await this.findGroupOrFail(groupId, this.requireTenant(tenantId));
+        customer.groupId = group.id;
+        customer.group = group.name;
+      }
+    } else if (dto.group !== undefined) {
+      customer.groupId = undefined;
+    }
 
     return this.customerRepo.save(customer);
   }
@@ -262,6 +279,52 @@ export class CustomersService {
     const customer = await this.customerRepo.findOne({ where: { id, tenantId } as any });
     if (!customer) throw new NotFoundException(`Customer ${id} not found`);
     return customer;
+  }
+
+  async createGroup(dto: CreateCustomerGroupDto, tenantId?: string): Promise<CustomerGroup> {
+    const tenant = this.requireTenant(tenantId);
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException('Group name is required');
+    const existing = await this.groupRepo.findOne({ where: { tenantId: tenant, name } });
+    if (existing) throw new ConflictException(`Customer group '${name}' already exists`);
+    return this.groupRepo.save(this.groupRepo.create({ tenantId: tenant, name, description: dto.description }));
+  }
+
+  async listGroups(tenantId?: string): Promise<CustomerGroup[]> {
+    return this.groupRepo.find({ where: { tenantId: this.requireTenant(tenantId) }, order: { name: 'ASC' } });
+  }
+
+  async updateGroup(id: string, dto: UpdateCustomerGroupDto, tenantId?: string): Promise<CustomerGroup> {
+    const group = await this.findGroupOrFail(id, this.requireTenant(tenantId));
+    if (dto.name !== undefined) {
+      const name = dto.name.trim();
+      if (!name) throw new BadRequestException('Group name is required');
+      const duplicate = await this.groupRepo.findOne({ where: { tenantId: group.tenantId, name } });
+      if (duplicate && duplicate.id !== group.id) throw new ConflictException(`Customer group '${name}' already exists`);
+      group.name = name;
+      await this.customerRepo.update({ tenantId: group.tenantId, groupId: group.id }, { group: name });
+    }
+    if (dto.description !== undefined) group.description = dto.description;
+    return this.groupRepo.save(group);
+  }
+
+  async deleteGroup(id: string, tenantId?: string): Promise<void> {
+    const tenant = this.requireTenant(tenantId);
+    const group = await this.findGroupOrFail(id, tenant);
+    const assigned = await this.customerRepo.count({ where: { tenantId: tenant, groupId: group.id } });
+    if (assigned) throw new ConflictException('Customer group is assigned to customers; reassign them before deleting it');
+    await this.groupRepo.remove(group);
+  }
+
+  private async findGroupOrFail(id: string, tenantId: string): Promise<CustomerGroup> {
+    const group = await this.groupRepo.findOne({ where: { id, tenantId } });
+    if (!group) throw new NotFoundException('Customer group not found');
+    return group;
+  }
+
+  private requireTenant(tenantId?: string): string {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    return tenantId;
   }
 
   private round(value: number): number {

@@ -55,6 +55,9 @@ export class CreateOrdersDto {
   discount?: number;
   @IsOptional()
   @IsNumber()
+  deliveryFee?: number;
+  @IsOptional()
+  @IsNumber()
   total?: number;
   @IsOptional()
   @IsString()
@@ -65,6 +68,12 @@ export class CreateOrdersDto {
   @IsOptional()
   @IsString()
   paymentMethod?: string;
+  @IsOptional()
+  @IsString()
+  paymentReference?: string;
+  @IsOptional()
+  @IsString()
+  currency?: string;
   @IsOptional()
   @IsString()
   notes?: string;
@@ -104,6 +113,12 @@ export class UpdateOrdersDto {
   @IsOptional()
   @IsString()
   paymentMethod?: string;
+  @IsOptional()
+  @IsString()
+  paymentReference?: string;
+  @IsOptional()
+  @IsString()
+  currency?: string;
   @IsOptional()
   @IsString()
   notes?: string;

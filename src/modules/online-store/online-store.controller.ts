@@ -12,7 +12,7 @@ import { TransformInterceptor } from '../../common/guards/transform.interceptor'
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { OnlineStoreService } from './online-store.service';
 import {
-  OnlineStoreConfigDto, PublishProductDto, UnpublishProductDto, DeliveryZonesDto, OnlineProductsQueryDto,
+  OnlineStoreConfigDto, PublishProductDto, UnpublishProductDto, DeliveryZonesDto, OnlineProductsQueryDto, PublicStoreOrderDto,
 } from './online-store.dto';
 
 interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
@@ -162,8 +162,19 @@ export class OnlineStoreController {
   @Post('public/:tenantSlug/orders')
   @Public()
   @HttpCode(HttpStatus.CREATED)
-  async publicOrder(@Param('tenantSlug') tenantSlug: string, @Body() dto: any) {
+  async publicOrder(@Param('tenantSlug') tenantSlug: string, @Body(ValidationPipe) dto: PublicStoreOrderDto) {
     const result = await this.service.createPublicOrder(tenantSlug, dto);
     return { status: 'success', message: 'Order received', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('public/:tenantSlug/orders/:id/verify-payment')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  async verifyPublicOrderPayment(
+    @Param('tenantSlug') tenantSlug: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    const result = await this.service.verifyPublicOrderPayment(tenantSlug, id);
+    return { status: 'success', message: 'Payment status retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 }

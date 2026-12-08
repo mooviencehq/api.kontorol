@@ -114,6 +114,29 @@ export class PlatformAdminController {
     return { status: 'success', message: 'Platform stats retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
+  @Get('users')
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('tenant.view', 'support.view')
+  @ApiOperation({ summary: 'List platform users' })
+  @ApiOkResponse({ description: 'Paginated user list with safe profile fields only' })
+  async listUsers(@Query(ValidationPipe) query: ListQueryDto) {
+    const result = await this.service.listUsers(query || {});
+    return {
+      status: 'success', message: 'Users retrieved', data: result,
+      meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
+    };
+  }
+
+  @Get('analytics')
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('tenant.view', 'support.view')
+  @ApiOperation({ summary: 'Get platform analytics' })
+  @ApiOkResponse({ description: 'Tenant, user, and support-ticket analytics' })
+  async analytics() {
+    const result = await this.service.analytics();
+    return { status: 'success', message: 'Platform analytics retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
   @Get(':id')
   @Roles(...PLATFORM_ROLES)
   @Permissions('support.view')

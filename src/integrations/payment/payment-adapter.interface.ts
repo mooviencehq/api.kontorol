@@ -21,10 +21,11 @@ export interface PaymentAdapter {
     amount: number; // major units
     currency?: string;
     callbackUrl?: string;
+    reference?: string;
     metadata?: Record<string, any>;
   }): Promise<PaymentInitializeResult>;
 
   verifyTransaction(reference: string): Promise<PaymentVerifyResult>;
 
-  verifyWebhookSignature(payload: string, signature: string): boolean;
+  verifyWebhookSignature(payload: string, signature: string): boolean | Promise<boolean>;
 }

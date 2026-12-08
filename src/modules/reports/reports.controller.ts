@@ -11,7 +11,10 @@ import { RequestIdInterceptor } from '../../common/interceptors/request-id.inter
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { ReportsService } from './reports.service';
-import { CreateReportsDto, UpdateReportsDto } from './reports.dto';
+import {
+  CompareReportsDto, CreateReportScheduleDto, CreateReportsDto,
+  UpdateReportScheduleDto, UpdateReportsDto,
+} from './reports.dto';
 
 interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
 
@@ -105,6 +108,73 @@ export class ReportsController {
   async profitLoss(@Query(ValidationPipe) query: ListQueryDto, @CurrentUser() user: AuthUser) {
     const result = await this.service.profitLoss(query || {}, user.tenantId);
     return { status: 'success', message: 'Profit and loss retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('compare')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR, BusinessRole.ACCOUNTANT)
+  @Permissions('reports.view')
+  @ApiOperation({ summary: 'Compare sales and finance metrics across two date ranges' })
+  async compare(@Body(ValidationPipe) dto: CompareReportsDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.compare(dto, user.tenantId);
+    return { status: 'success', message: 'Report comparison retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('schedules')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('reports.export')
+  @ApiOperation({ summary: 'Persist a recurring report schedule configuration' })
+  @HttpCode(HttpStatus.CREATED)
+  async createSchedule(@Body(ValidationPipe) dto: CreateReportScheduleDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.createSchedule(dto, user.tenantId, user.branchId, user.userId);
+    return {
+      status: 'success',
+      message: 'Schedule configuration saved; delivery is unavailable until a scheduler and email provider are configured',
+      data: result,
+      meta: { timestamp: new Date().toISOString() },
+    };
+  }
+
+  @Get('schedules')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR, BusinessRole.ACCOUNTANT)
+  @Permissions('reports.view')
+  @ApiOperation({ summary: 'List persisted report schedules and delivery status' })
+  async listSchedules(@CurrentUser() user: AuthUser) {
+    const result = await this.service.listSchedules(user.tenantId);
+    return { status: 'success', message: 'Report schedules retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('schedules/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR, BusinessRole.ACCOUNTANT)
+  @Permissions('reports.view')
+  async getSchedule(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.getSchedule(id, user.tenantId);
+    return { status: 'success', message: 'Report schedule retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Put('schedules/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('reports.export')
+  async updateSchedule(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) dto: UpdateReportScheduleDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.updateSchedule(id, dto, user.tenantId);
+    return {
+      status: 'success',
+      message: 'Report schedule updated; delivery remains unavailable until a scheduler and email provider are configured',
+      data: result,
+      meta: { timestamp: new Date().toISOString() },
+    };
+  }
+
+  @Delete('schedules/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('reports.export')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async removeSchedule(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    await this.service.removeSchedule(id, user.tenantId);
+    return { status: 'success', message: 'Report schedule deleted', meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get(':id')

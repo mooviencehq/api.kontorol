@@ -24,12 +24,18 @@ export class Order {
   discount?: number;
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true, default: 0 })
   total?: number;
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true, default: 0 })
+  deliveryFee?: number;
   @Column({ default: 'active' })
   status: string;
   @Column({ type: 'varchar', length: 255, nullable: true, default: 'unpaid' })
   paymentStatus?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })
   paymentMethod?: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  paymentReference?: string;
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  currency?: string;
   @Column({ type: 'text', nullable: true })
   notes?: string;
   @Column({ type: 'uuid', nullable: true })

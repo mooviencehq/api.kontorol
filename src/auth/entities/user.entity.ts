@@ -43,11 +43,19 @@ export class User {
   @Column({ type: 'simple-array', nullable: true })
   permissions: string[];
 
+  /** When set, this list replaces role permissions and may only narrow them. */
+  @Column({ type: 'simple-array', nullable: true })
+  permissionOverrides: string[] | null;
+
   @Column({ type: 'boolean', default: false })
   emailVerified: boolean = false;
 
   @Column({ type: 'boolean', default: false })
   mfaEnabled: boolean = false;
+
+  /** Set for invited users and anyone whose password was issued by an admin. */
+  @Column({ type: 'boolean', default: false })
+  mustChangePassword: boolean = false;
 
   @Column({ type: 'varchar', length: 255, nullable: true })
   mfaSecret: string;
@@ -70,6 +78,11 @@ export class User {
   @Column({ type: 'uuid', nullable: true })
   @Index()
   tenantId: string;
+
+  /** Outlet this user works from. Null means access to every outlet. */
+  @Column({ type: 'uuid', nullable: true })
+  @Index('idx_users_branch')
+  branchId: string;
 
   @ManyToOne(() => Tenant, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'tenantId' })

@@ -1,11 +1,17 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Between, MoreThanOrEqual, LessThanOrEqual } from 'typeorm';
+import { EntityManager, Repository, Between, MoreThanOrEqual, LessThanOrEqual } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
-import { Expense, Income } from './entities';
+import {
+  BankReconciliationAudit, BankStatement, BankTransaction, Expense, Income,
+  JournalEntry, JournalEntryLine,
+} from './entities';
 import { Sale } from '../pos/entities';
 import {
-  CreateFinanceDto, UpdateFinanceDto, FinanceQueryDto, FinanceReportQueryDto,
+  CreateBankStatementDto, CreateBankTransactionDto, CreateFinanceDto,
+  CreateJournalEntryDto, FinanceQueryDto, FinanceReportQueryDto,
+  MatchBankTransactionDto, UnmatchBankTransactionDto, UpdateFinanceDto,
+  UpdateJournalEntryDto,
 } from './finance.dto';
 
 @Injectable()
@@ -14,7 +20,377 @@ export class FinanceService {
     @InjectRepository(Expense) private expenseRepo: Repository<Expense>,
     @InjectRepository(Income) private incomeRepo: Repository<Income>,
     @InjectRepository(Sale) private saleRepo: Repository<Sale>,
+    @InjectRepository(JournalEntry) private journalRepo: Repository<JournalEntry>,
+    @InjectRepository(JournalEntryLine) private journalLineRepo: Repository<JournalEntryLine>,
+    @InjectRepository(BankStatement) private bankStatementRepo: Repository<BankStatement>,
+    @InjectRepository(BankTransaction) private bankTransactionRepo: Repository<BankTransaction>,
+    @InjectRepository(BankReconciliationAudit) private reconciliationAuditRepo: Repository<BankReconciliationAudit>,
   ) {}
+
+  async createJournalEntry(dto: CreateJournalEntryDto, tenantId?: string, branchId?: string, userId?: string) {
+    this.requireTenant(tenantId);
+    this.validateJournalLines(dto.lines, false);
+    return this.journalRepo.manager.transaction(async (manager) => {
+      const entries = manager.getRepository(JournalEntry);
+      const lines = manager.getRepository(JournalEntryLine);
+      const entry = await entries.save(entries.create({
+        tenantId,
+        branchId,
+        entryDate: new Date(dto.entryDate),
+        reference: dto.reference,
+        memo: dto.memo,
+        status: 'draft',
+        createdBy: userId,
+      }));
+      await lines.save(dto.lines.map((line) => lines.create({
+        tenantId,
+        entryId: entry.id,
+        accountCode: line.accountCode,
+        accountName: line.accountName,
+        memo: line.memo,
+        debit: this.money(line.debit),
+        credit: this.money(line.credit),
+      })));
+      return this.journalEntryWithLines(entry, tenantId, manager);
+    });
+  }
+
+  async listJournalEntries(query: any = {}, tenantId?: string) {
+    this.requireTenant(tenantId);
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    const qb = this.journalRepo.createQueryBuilder('entry')
+      .where('entry.tenantId = :tenantId', { tenantId });
+    if (query.status) qb.andWhere('entry.status = :status', { status: query.status });
+    const [items, total] = await qb.orderBy('entry.entryDate', 'DESC')
+      .skip((page - 1) * limit).take(limit).getManyAndCount();
+    const entries = await Promise.all(items.map((entry) => this.journalEntryWithLines(entry, tenantId)));
+    return { items: entries, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
+  }
+
+  async getJournalEntry(id: string, tenantId?: string) {
+    this.requireTenant(tenantId);
+    const entry = await this.journalRepo.findOne({ where: { id, tenantId } });
+    if (!entry) throw new NotFoundException(`Journal entry ${id} not found`);
+    return this.journalEntryWithLines(entry, tenantId);
+  }
+
+  async updateJournalEntry(id: string, dto: UpdateJournalEntryDto, tenantId?: string) {
+    this.requireTenant(tenantId);
+    if (dto.lines) this.validateJournalLines(dto.lines, false);
+    return this.journalRepo.manager.transaction(async (manager) => {
+      const entries = manager.getRepository(JournalEntry);
+      const lines = manager.getRepository(JournalEntryLine);
+      const entry = await entries.findOne({
+        where: { id, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!entry) throw new NotFoundException(`Journal entry ${id} not found`);
+      if (entry.status !== 'draft') throw new BadRequestException('Posted journal entries are immutable');
+      if (dto.entryDate !== undefined) entry.entryDate = new Date(dto.entryDate);
+      if (dto.reference !== undefined) entry.reference = dto.reference;
+      if (dto.memo !== undefined) entry.memo = dto.memo;
+      await entries.save(entry);
+      if (dto.lines) {
+        await lines.delete({ entryId: entry.id, tenantId });
+        await lines.save(dto.lines.map((line) => lines.create({
+          tenantId,
+          entryId: entry.id,
+          accountCode: line.accountCode,
+          accountName: line.accountName,
+          memo: line.memo,
+          debit: this.money(line.debit),
+          credit: this.money(line.credit),
+        })));
+      }
+      return this.journalEntryWithLines(entry, tenantId, manager);
+    });
+  }
+
+  async postJournalEntry(id: string, tenantId?: string, userId?: string) {
+    this.requireTenant(tenantId);
+    return this.journalRepo.manager.transaction(async (manager) => {
+      const entries = manager.getRepository(JournalEntry);
+      const entry = await entries.findOne({
+        where: { id, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!entry) throw new NotFoundException(`Journal entry ${id} not found`);
+      if (entry.status !== 'draft') throw new BadRequestException('Only draft journal entries can be posted');
+      const lines = await manager.getRepository(JournalEntryLine).find({ where: { entryId: id, tenantId } });
+      this.validateJournalLines(lines, true);
+      entry.status = 'posted';
+      entry.postedAt = new Date();
+      entry.postedBy = userId;
+      await entries.save(entry);
+      return this.journalEntryWithLines(entry, tenantId, manager);
+    });
+  }
+
+  async removeJournalEntry(id: string, tenantId?: string): Promise<void> {
+    this.requireTenant(tenantId);
+    await this.journalRepo.manager.transaction(async (manager) => {
+      const entries = manager.getRepository(JournalEntry);
+      const entry = await entries.findOne({
+        where: { id, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!entry) throw new NotFoundException(`Journal entry ${id} not found`);
+      if (entry.status !== 'draft') throw new BadRequestException('Posted journal entries are immutable');
+      await manager.getRepository(JournalEntryLine).delete({ entryId: id, tenantId });
+      await entries.remove(entry);
+    });
+  }
+
+  async createBankStatement(dto: CreateBankStatementDto, tenantId?: string, branchId?: string, userId?: string) {
+    this.requireTenant(tenantId);
+    const periodStart = this.dateKey(dto.periodStart);
+    const periodEnd = this.dateKey(dto.periodEnd);
+    if (periodStart > periodEnd) throw new BadRequestException('Statement period start must not be after its end');
+    return this.bankStatementRepo.save(this.bankStatementRepo.create({
+      tenantId,
+      branchId,
+      bankName: dto.bankName.trim(),
+      accountName: dto.accountName.trim(),
+      statementReference: dto.statementReference,
+      periodStart,
+      periodEnd,
+      openingBalance: this.money(dto.openingBalance),
+      closingBalance: this.money(dto.closingBalance),
+      createdBy: userId,
+    }));
+  }
+
+  async listBankStatements(tenantId?: string) {
+    this.requireTenant(tenantId);
+    return this.bankStatementRepo.find({ where: { tenantId }, order: { periodEnd: 'DESC' } });
+  }
+
+  async createBankTransaction(statementId: string, dto: CreateBankTransactionDto, tenantId?: string, userId?: string) {
+    this.requireTenant(tenantId);
+    const statement = await this.bankStatementRepo.findOne({ where: { id: statementId, tenantId } });
+    if (!statement) throw new NotFoundException(`Bank statement ${statementId} not found`);
+    const transactionDate = new Date(dto.transactionDate);
+    const start = new Date(`${statement.periodStart}T00:00:00.000Z`);
+    const end = new Date(`${statement.periodEnd}T23:59:59.999Z`);
+    if (transactionDate < start || transactionDate > end) {
+      throw new BadRequestException('Transaction date must fall within the statement period');
+    }
+    return this.bankTransactionRepo.manager.transaction(async (manager) => {
+      const txRepo = manager.getRepository(BankTransaction);
+      const auditRepo = manager.getRepository(BankReconciliationAudit);
+      const transaction = await txRepo.save(txRepo.create({
+        tenantId,
+        statementId,
+        branchId: statement.branchId,
+        transactionDate,
+        description: dto.description.trim(),
+        amount: this.money(dto.amount),
+        direction: dto.direction,
+        reconciliationStatus: 'unmatched',
+        externalReference: dto.externalReference,
+      }));
+      await auditRepo.save(auditRepo.create({
+        tenantId,
+        transactionId: transaction.id,
+        fromStatus: 'new',
+        toStatus: 'unmatched',
+        note: 'Imported from bank statement',
+        changedBy: userId,
+      }));
+      return transaction;
+    });
+  }
+
+  async listBankTransactions(statementId: string, tenantId?: string) {
+    this.requireTenant(tenantId);
+    const statement = await this.bankStatementRepo.findOne({ where: { id: statementId, tenantId } });
+    if (!statement) throw new NotFoundException(`Bank statement ${statementId} not found`);
+    return this.bankTransactionRepo.find({
+      where: { statementId, tenantId },
+      order: { transactionDate: 'ASC', createdAt: 'ASC' },
+    });
+  }
+
+  async reconcileBankTransaction(id: string, dto: MatchBankTransactionDto, tenantId?: string, userId?: string) {
+    this.requireTenant(tenantId);
+    return this.bankTransactionRepo.manager.transaction(async (manager) => {
+      const txRepo = manager.getRepository(BankTransaction);
+      const auditRepo = manager.getRepository(BankReconciliationAudit);
+      const transaction = await txRepo.findOne({
+        where: { id, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!transaction) throw new NotFoundException(`Bank transaction ${id} not found`);
+      if (transaction.reconciliationStatus !== 'unmatched') {
+        throw new BadRequestException('Bank transaction is already matched');
+      }
+
+      const target = await this.lockAndFindReconciliationTarget(manager, dto.matchedRecordType, dto.matchedRecordId, tenantId);
+      if (this.money(target.amount) !== this.money(transaction.amount)) {
+        throw new BadRequestException('Bank transaction amount must equal the matched finance record');
+      }
+      const expectedDirection = dto.matchedRecordType === 'expense' ? 'debit' : 'credit';
+      if (transaction.direction !== expectedDirection) {
+        throw new BadRequestException(`A ${transaction.direction} transaction cannot match a ${dto.matchedRecordType}`);
+      }
+      const duplicate = await txRepo.createQueryBuilder('bankTx')
+        .setLock('pessimistic_write')
+        .where('bankTx.tenantId = :tenantId', { tenantId })
+        .andWhere('bankTx.reconciliationStatus = :status', { status: 'matched' })
+        .andWhere('bankTx.matchedRecordType = :type', { type: dto.matchedRecordType })
+        .andWhere('bankTx.matchedRecordId = :recordId', { recordId: dto.matchedRecordId })
+        .getOne();
+      if (duplicate) throw new BadRequestException('Finance record is already reconciled to another bank transaction');
+
+      const previousStatus = transaction.reconciliationStatus;
+      transaction.reconciliationStatus = 'matched';
+      transaction.matchedRecordType = dto.matchedRecordType;
+      transaction.matchedRecordId = dto.matchedRecordId;
+      transaction.matchedAt = new Date();
+      transaction.matchedBy = userId;
+      transaction.matchNote = dto.note;
+      await txRepo.save(transaction);
+      await auditRepo.save(auditRepo.create({
+        tenantId,
+        transactionId: transaction.id,
+        fromStatus: previousStatus,
+        toStatus: 'matched',
+        matchedRecordType: dto.matchedRecordType,
+        matchedRecordId: dto.matchedRecordId,
+        note: dto.note,
+        changedBy: userId,
+      }));
+      return transaction;
+    });
+  }
+
+  async unmatchBankTransaction(id: string, dto: UnmatchBankTransactionDto, tenantId?: string, userId?: string) {
+    this.requireTenant(tenantId);
+    return this.bankTransactionRepo.manager.transaction(async (manager) => {
+      const txRepo = manager.getRepository(BankTransaction);
+      const auditRepo = manager.getRepository(BankReconciliationAudit);
+      const transaction = await txRepo.findOne({
+        where: { id, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!transaction) throw new NotFoundException(`Bank transaction ${id} not found`);
+      if (transaction.reconciliationStatus !== 'matched') {
+        throw new BadRequestException('Bank transaction is already unmatched');
+      }
+      const oldType = transaction.matchedRecordType;
+      const oldId = transaction.matchedRecordId;
+      transaction.reconciliationStatus = 'unmatched';
+      transaction.matchedRecordType = undefined;
+      transaction.matchedRecordId = undefined;
+      transaction.matchedAt = undefined;
+      transaction.matchedBy = undefined;
+      transaction.matchNote = undefined;
+      await txRepo.save(transaction);
+      await auditRepo.save(auditRepo.create({
+        tenantId,
+        transactionId: transaction.id,
+        fromStatus: 'matched',
+        toStatus: 'unmatched',
+        matchedRecordType: oldType,
+        matchedRecordId: oldId,
+        note: dto.note,
+        changedBy: userId,
+      }));
+      return transaction;
+    });
+  }
+
+  async bankTransactionAudit(id: string, tenantId?: string) {
+    this.requireTenant(tenantId);
+    const transaction = await this.bankTransactionRepo.findOne({ where: { id, tenantId } });
+    if (!transaction) throw new NotFoundException(`Bank transaction ${id} not found`);
+    return this.reconciliationAuditRepo.find({
+      where: { transactionId: id, tenantId },
+      order: { createdAt: 'ASC' },
+    });
+  }
+
+  private requireTenant(tenantId?: string): asserts tenantId is string {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+  }
+
+  private validateJournalLines(lines: Array<{
+    accountCode: string; accountName: string; debit: number; credit: number;
+  }>, requireBalanced: boolean): void {
+    if (!lines || lines.length < 2) throw new BadRequestException('A journal entry must contain at least two lines');
+    let debitTotal = 0;
+    let creditTotal = 0;
+    for (const line of lines) {
+      const debit = Number(line.debit);
+      const credit = Number(line.credit);
+      if (!Number.isFinite(debit) || !Number.isFinite(credit) || debit < 0 || credit < 0) {
+        throw new BadRequestException('Journal line amounts must be valid non-negative amounts');
+      }
+      if ((debit > 0) === (credit > 0)) {
+        throw new BadRequestException('Each journal line must have an amount on exactly one side');
+      }
+      debitTotal += Math.round(debit * 100);
+      creditTotal += Math.round(credit * 100);
+    }
+    if (requireBalanced && debitTotal !== creditTotal) {
+      throw new BadRequestException('Journal entry debits and credits must balance before posting');
+    }
+  }
+
+  private async journalEntryWithLines(entry: JournalEntry, tenantId?: string, manager?: EntityManager) {
+    const repository = manager ? manager.getRepository(JournalEntryLine) : this.journalLineRepo;
+    const lines = await repository.find({
+      where: { entryId: entry.id, tenantId },
+      order: { createdAt: 'ASC' },
+    });
+    return { ...entry, lines };
+  }
+
+  private async lockAndFindReconciliationTarget(
+    manager: EntityManager,
+    type: MatchBankTransactionDto['matchedRecordType'],
+    id: string,
+    tenantId: string,
+  ): Promise<{ amount: number }> {
+    if (type === 'expense') {
+      const record = await manager.getRepository(Expense).findOne({
+        where: { id, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!record) throw new NotFoundException('Expense record not found in this tenant');
+      if (record.status !== 'active') throw new BadRequestException('Only active expenses can be reconciled');
+      return { amount: Number(record.amount || 0) };
+    }
+    if (type === 'income') {
+      const record = await manager.getRepository(Income).findOne({
+        where: { id, tenantId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!record) throw new NotFoundException('Income record not found in this tenant');
+      if (record.status !== 'active') throw new BadRequestException('Only active income can be reconciled');
+      return { amount: Number(record.amount || 0) };
+    }
+    const sale = await manager.getRepository(Sale).findOne({
+      where: { id, tenantId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!sale) throw new NotFoundException('Sale not found in this tenant');
+    if (sale.status !== 'completed' && sale.status !== 'active') {
+      throw new BadRequestException('Only completed sales can be reconciled');
+    }
+    return { amount: Number(sale.total || 0) };
+  }
+
+  private dateKey(value: string): string {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) throw new BadRequestException('Invalid statement date');
+    return date.toISOString().slice(0, 10);
+  }
+
+  private money(value: number): number {
+    return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+  }
 
   async create(dto: CreateFinanceDto, tenantId?: string, branchId?: string, userId?: string): Promise<any> {
     if (!tenantId) throw new BadRequestException('Tenant context is required');

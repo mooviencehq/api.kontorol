@@ -1,22 +1,201 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Between, MoreThanOrEqual, LessThanOrEqual } from 'typeorm';
+import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
-import { ReportSnapshot } from './entities';
+import { ReportSchedule, ReportSnapshot } from './entities';
 import { Product } from '../product/entities/product.entity';
 import { Sale, SaleItem } from '../pos/entities';
-import { Expense } from '../finance/entities';
-import { In } from 'typeorm';
+import { Expense, Income } from '../finance/entities';
+import { CompareReportsDto, CreateReportScheduleDto, UpdateReportScheduleDto } from './reports.dto';
 
 @Injectable()
 export class ReportsService {
   constructor(
     @InjectRepository(ReportSnapshot) private snapshotRepo: Repository<ReportSnapshot>,
+    @InjectRepository(ReportSchedule) private scheduleRepo: Repository<ReportSchedule>,
     @InjectRepository(Product) private productRepo: Repository<Product>,
     @InjectRepository(Sale) private saleRepo: Repository<Sale>,
     @InjectRepository(SaleItem) private saleItemRepo: Repository<SaleItem>,
     @InjectRepository(Expense) private expenseRepo: Repository<Expense>,
+    @InjectRepository(Income) private incomeRepo: Repository<Income>,
   ) {}
+
+  async compare(dto: CompareReportsDto, tenantId?: string): Promise<any> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    const periodA = this.validatedRange(dto.periodA?.from, dto.periodA?.to, 'periodA');
+    const periodB = this.validatedRange(dto.periodB?.from, dto.periodB?.to, 'periodB');
+    const generatedAt = new Date().toISOString();
+    const [metricsA, metricsB] = await Promise.all([
+      this.comparisonMetrics(tenantId, periodA),
+      this.comparisonMetrics(tenantId, periodB),
+    ]);
+    const changes: Record<string, { difference: number; percentChange: number | null }> = {};
+    for (const key of Object.keys(metricsA) as Array<keyof typeof metricsA>) {
+      const difference = this.round(metricsB[key] - metricsA[key]);
+      changes[key] = {
+        difference,
+        percentChange: metricsA[key] === 0
+          ? null
+          : this.round((difference / Math.abs(metricsA[key])) * 100),
+      };
+    }
+    return {
+      periodA: { from: periodA.from, to: periodA.to, metrics: metricsA },
+      periodB: { from: periodB.from, to: periodB.to, metrics: metricsB },
+      changes,
+      generatedAt,
+    };
+  }
+
+  async createSchedule(
+    dto: CreateReportScheduleDto,
+    tenantId?: string,
+    branchId?: string,
+    userId?: string,
+  ): Promise<ReportSchedule> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    this.validateSchedule(dto);
+    return this.scheduleRepo.save(this.scheduleRepo.create({
+      id: uuidv4(),
+      tenantId,
+      branchId,
+      name: dto.name.trim(),
+      reportType: dto.reportType,
+      recipients: this.normalizeRecipients(dto.recipients),
+      recurrence: dto.recurrence,
+      timezone: dto.timezone,
+      localTime: dto.localTime,
+      dayOfWeek: dto.dayOfWeek,
+      dayOfMonth: dto.dayOfMonth,
+      params: dto.params,
+      status: 'configured',
+      deliveryStatus: 'unavailable',
+      lastDeliveryMessage: 'No scheduler or email delivery provider is configured; no delivery was attempted.',
+      createdBy: userId,
+    }));
+  }
+
+  async listSchedules(tenantId?: string): Promise<ReportSchedule[]> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    return this.scheduleRepo.find({ where: { tenantId }, order: { createdAt: 'DESC' } });
+  }
+
+  async getSchedule(id: string, tenantId?: string): Promise<ReportSchedule> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    const schedule = await this.scheduleRepo.findOne({ where: { id, tenantId } });
+    if (!schedule) throw new NotFoundException(`Report schedule ${id} not found`);
+    return schedule;
+  }
+
+  async updateSchedule(id: string, dto: UpdateReportScheduleDto, tenantId?: string): Promise<ReportSchedule> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    const schedule = await this.getSchedule(id, tenantId);
+    const recurrence = dto.recurrence ?? schedule.recurrence;
+    const dayOfWeek = dto.dayOfWeek !== undefined
+      ? dto.dayOfWeek
+      : recurrence === schedule.recurrence ? schedule.dayOfWeek : undefined;
+    const dayOfMonth = dto.dayOfMonth !== undefined
+      ? dto.dayOfMonth
+      : recurrence === schedule.recurrence ? schedule.dayOfMonth : undefined;
+    const next = { ...schedule, ...dto, recurrence, dayOfWeek, dayOfMonth };
+    this.validateSchedule(next);
+    if (dto.name !== undefined) schedule.name = dto.name.trim();
+    if (dto.reportType !== undefined) schedule.reportType = dto.reportType;
+    if (dto.recipients !== undefined) schedule.recipients = this.normalizeRecipients(dto.recipients);
+    if (dto.recurrence !== undefined) schedule.recurrence = dto.recurrence;
+    if (dto.timezone !== undefined) schedule.timezone = dto.timezone;
+    if (dto.localTime !== undefined) schedule.localTime = dto.localTime;
+    schedule.dayOfWeek = dayOfWeek;
+    schedule.dayOfMonth = dayOfMonth;
+    if (dto.params !== undefined) schedule.params = dto.params;
+    if (dto.status !== undefined) schedule.status = dto.status;
+    return this.scheduleRepo.save(schedule);
+  }
+
+  async removeSchedule(id: string, tenantId?: string): Promise<void> {
+    const schedule = await this.getSchedule(id, tenantId);
+    await this.scheduleRepo.remove(schedule);
+  }
+
+  private validateSchedule(input: {
+    recurrence: 'daily' | 'weekly' | 'monthly';
+    timezone: string;
+    localTime: string;
+    dayOfWeek?: number;
+    dayOfMonth?: number;
+  }): void {
+    if (!input || !['daily', 'weekly', 'monthly'].includes(input.recurrence)) {
+      throw new BadRequestException('Unsupported schedule recurrence');
+    }
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.localTime || '')) {
+      throw new BadRequestException('localTime must use 24-hour HH:mm format');
+    }
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: input.timezone });
+    } catch {
+      throw new BadRequestException('timezone must be a valid IANA timezone');
+    }
+    if (input.recurrence === 'weekly' && (input.dayOfWeek === undefined || input.dayOfMonth !== undefined)) {
+      throw new BadRequestException('Weekly schedules require dayOfWeek and must not set dayOfMonth');
+    }
+    if (input.recurrence === 'monthly' && (input.dayOfMonth === undefined || input.dayOfWeek !== undefined)) {
+      throw new BadRequestException('Monthly schedules require dayOfMonth and must not set dayOfWeek');
+    }
+    if (input.recurrence === 'daily' && (input.dayOfWeek !== undefined || input.dayOfMonth !== undefined)) {
+      throw new BadRequestException('Daily schedules must not include weekday or month-day fields');
+    }
+  }
+
+  private normalizeRecipients(recipients: string[]): string[] {
+    return [...new Set(recipients.map((recipient) => recipient.trim().toLowerCase()))];
+  }
+
+  private async comparisonMetrics(tenantId: string, range: { from: Date; to: Date }) {
+    const [sales, expenses, income] = await Promise.all([
+      this.saleRepo.createQueryBuilder('s')
+        .select("COUNT(CASE WHEN s.status IN ('completed', 'active') THEN 1 END)", 'count')
+        .addSelect("COALESCE(SUM(CASE WHEN s.status IN ('completed', 'active') THEN s.total ELSE 0 END), 0)", 'revenue')
+        .addSelect("COALESCE(SUM(CASE WHEN s.status IN ('completed', 'active') THEN s.tax ELSE 0 END), 0)", 'tax')
+        .where('s.tenantId = :tenantId', { tenantId })
+        .andWhere('s.createdAt BETWEEN :from AND :to', range)
+        .getRawOne(),
+      this.expenseRepo.createQueryBuilder('e')
+        .select('COALESCE(SUM(e.amount), 0)', 'total')
+        .where('e.tenantId = :tenantId', { tenantId })
+        .andWhere('e.date BETWEEN :from AND :to', range)
+        .getRawOne(),
+      this.incomeRepo.createQueryBuilder('i')
+        .select('COALESCE(SUM(i.amount), 0)', 'total')
+        .where('i.tenantId = :tenantId', { tenantId })
+        .andWhere('i.date BETWEEN :from AND :to', range)
+        .getRawOne(),
+    ]);
+    const salesRevenue = this.round(Number(sales?.revenue || 0));
+    const recordedIncome = this.round(Number(income?.total || 0));
+    const totalExpenses = this.round(Number(expenses?.total || 0));
+    return {
+      salesCount: Number(sales?.count || 0),
+      salesRevenue,
+      taxCollected: this.round(Number(sales?.tax || 0)),
+      recordedIncome,
+      totalIncome: this.round(salesRevenue + recordedIncome),
+      totalExpenses,
+      netPosition: this.round(salesRevenue + recordedIncome - totalExpenses),
+    };
+  }
+
+  private validatedRange(from: string, to: string, name: string): { from: Date; to: Date } {
+    const fromDate = new Date(from);
+    const toDate = new Date(to);
+    if (!Number.isFinite(fromDate.getTime()) || !Number.isFinite(toDate.getTime())) {
+      throw new BadRequestException(`${name} requires valid from and to dates`);
+    }
+    if (fromDate > toDate) throw new BadRequestException(`${name}.from must not be after ${name}.to`);
+    const normalizedTo = /^\d{4}-\d{2}-\d{2}$/.test(to)
+      ? new Date(`${to}T23:59:59.999Z`)
+      : toDate;
+    return { from: fromDate, to: normalizedTo };
+  }
 
   // ─── Snapshot CRUD ────────────────────────────────────────────────────
 

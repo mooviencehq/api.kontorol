@@ -1,9 +1,10 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere, In } from 'typeorm';
 import { Tenant, Branch, AuditLog, Notification } from './entities/tenant.entity';
 import { TenantCreateDto, TenantUpdateDto } from './dto/tenant.dto';
 import { v4 as uuidv4 } from 'uuid';
+import { getPlanDefinition } from '../core/plans/plans';
 
 @Injectable()
 export class TenantService {
@@ -225,16 +226,40 @@ export class TenantService {
    * Create a branch
    */
   async createBranch(tenantId: string, dto: { name: string; address?: string; city?: string; state?: string; country?: string; phone?: string; email?: string; isPrimary?: boolean }): Promise<Branch> {
+    const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
+    if (!tenant) {
+      throw new NotFoundException('Business not found');
+    }
+
+    const plan = getPlanDefinition(tenant.plan);
+    const currentCount = await this.branchRepo.count({ where: { tenantId } });
+    if (plan.limits.branches !== null && currentCount >= plan.limits.branches) {
+      throw new ForbiddenException(
+        `The ${plan.name} plan allows ${plan.limits.branches} outlet${plan.limits.branches === 1 ? '' : 's'}. Upgrade your plan to add more.`,
+      );
+    }
+
     const branch = (this.branchRepo as any).create({
       tenantId,
       ...dto,
+      isPrimary: currentCount === 0 ? true : Boolean(dto.isPrimary),
     });
 
     const saved = await this.branchRepo.save(branch);
 
+    if (saved.isPrimary) {
+      await this.branchRepo.update(
+        { tenantId, isPrimary: true } as any,
+        { isPrimary: false } as any,
+      );
+      await this.branchRepo.update(saved.id, { isPrimary: true } as any);
+      saved.isPrimary = true;
+    }
+
+    const owner = (await this.findById(tenantId))?.ownerId;
     await this.logAction(
       tenantId,
-      'system',
+      owner,
       'BRANCH_CREATED',
       'branch',
       saved.id,

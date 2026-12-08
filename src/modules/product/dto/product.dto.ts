@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, IsUUID } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, IsUUID, IsDateString, IsInt, Min } from 'class-validator';
 
 export class ProductDto {
   [key: string]: any;
@@ -43,27 +43,22 @@ export class StockTransferDto {
   @IsOptional() @IsString() productId?: string;
 }
 export class StockAdjustmentDto {
-  [key: string]: any;
-  @IsOptional() @IsNumber() quantity?: number;
-  @IsOptional() @IsString() reason?: string;
+  @IsNumber() quantityChange: number;
+  @IsString() reason: string;
   @IsOptional() @IsString() notes?: string;
-  @IsOptional() @IsString() branchId?: string;
-  @IsOptional() @IsString() productId?: string;
+  @IsOptional() @IsUUID() branchId?: string;
 }
 export class RecordDamagedGoodsDto {
-  [key: string]: any;
-  @IsOptional() @IsNumber() quantity?: number;
-  @IsOptional() @IsString() reason?: string;
+  @IsInt() @Min(1) quantity: number;
+  @IsString() reason: string;
   @IsOptional() @IsString() notes?: string;
-  @IsOptional() @IsString() branchId?: string;
-  @IsOptional() @IsString() productId?: string;
+  @IsOptional() @IsUUID() branchId?: string;
 }
 export class RecordExpiredProductsDto {
-  [key: string]: any;
-  @IsOptional() @IsNumber() quantity?: number;
+  @IsInt() @Min(1) quantity: number;
+  @IsDateString() expiryDate: string;
   @IsOptional() @IsString() notes?: string;
-  @IsOptional() @IsString() branchId?: string;
-  @IsOptional() @IsString() productId?: string;
+  @IsOptional() @IsUUID() branchId?: string;
 }
 export class SearchProductsDto {
   [key: string]: any;

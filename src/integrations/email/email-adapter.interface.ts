@@ -5,6 +5,7 @@ export interface EmailMessage {
   text?: string;
   from?: string;
   replyTo?: string;
+  idempotencyKey?: string;
 }
 
 export interface EmailAdapter {

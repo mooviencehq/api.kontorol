@@ -103,4 +103,7 @@ Errors are normalized by `AllExceptionsFilter`; a `requestId` is attached by
 ## Notes
 
 - `synchronize` is enabled outside production for convenience. Production applies registered TypeORM migrations at startup.
-- Auth uses in-memory stores for demonstration (replace with TypeORM repositories in production).
+- A platform admin is seeded on bootstrap in non-production (or when `SEED_PLATFORM_ADMIN=true`):
+  - Email: `admin@kontorol.com` (override via `SEED_ADMIN_EMAIL`)
+  - Password: `Admin123!` (override via `SEED_ADMIN_PASSWORD`)
+  - Login requires an OTP sent to the admin email; in development the OTP is logged to the console.

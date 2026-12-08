@@ -14,12 +14,14 @@ import {
   HttpCode,
   HttpStatus,
   ParseIntPipe,
+  ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiBadRequestResponse, ApiForbiddenResponse } from '@nestjs/swagger';
 import { CommandBus } from '@nestjs/cqrs';
 import { QueryBus } from '@nestjs/cqrs';
 import { PermissionsGuard } from '../../core/permissions/permissions.guard';
 import { Permissions, Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { BusinessRole } from '../../core/roles/roles.enum';
 import { RequestIdInterceptor } from '../../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
@@ -29,7 +31,9 @@ import { CreateProductCommand, UpdateProductCommand, StockInCommand, StockOutCom
 import { ProductCreatedEvent, ProductUpdatedEvent, StockInRecordedEvent, StockOutRecordedEvent, StockTransferredEvent, StockAdjustedEvent } from './commands/create-product.command';
 import { GetProductsQuery, GetProductByIdQuery, SearchProductsQuery, GetLowStockProductsQuery, GetProductCategoriesQuery, GetProductBrandsQuery, GetProductUnitsQuery, GetProductStockByBranchQuery } from './queries/get-products.query';
 import { ProductService } from './product.service';
+import { ProductWorkflowService } from './product-workflow.service';
 import { ProductDto, UpdateProductDto, StockInDto, StockOutDto, StockTransferDto, StockAdjustmentDto, RecordDamagedGoodsDto, RecordExpiredProductsDto, SearchProductsDto, GetLowStockDto } from './dto/product.dto';
+import { CreateInventoryCountDto, InventoryCountLinesDto, ProductImportDto } from './dto/product-workflow.dto';
 
 @ApiTags('Products')
 @ApiBearerAuth()
@@ -41,7 +45,82 @@ export class ProductController {
     private commandDispatcher: CommandBus,
     private queryDispatcher: QueryBus,
     private productService: ProductService,
+    private productWorkflow: ProductWorkflowService,
   ) {}
+
+  @Post('import')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('products.create')
+  @ApiOperation({ summary: 'Import products from CSV; validation errors prevent all inserts' })
+  @HttpCode(HttpStatus.OK)
+  async importProducts(@Body(ValidationPipe) dto: ProductImportDto, @CurrentUser() user: { tenantId?: string; branchId?: string; userId?: string }) {
+    const result = await this.productWorkflow.importCsv(dto, user);
+    return { status: result.errors.length ? 'error' : 'success', message: result.errors.length ? 'Import validation failed' : 'Products imported', data: result };
+  }
+
+  @Post('stock-counts')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER)
+  @Permissions('inventory.adjust')
+  @ApiOperation({ summary: 'Create a physical stock count for an outlet' })
+  @HttpCode(HttpStatus.CREATED)
+  async createStockCount(@Body(ValidationPipe) dto: CreateInventoryCountDto, @CurrentUser() user: { tenantId?: string; branchId?: string; userId?: string }) {
+    const result = await this.productWorkflow.createCount(dto, user);
+    return { status: 'success', message: 'Stock count created', data: result };
+  }
+
+  @Post('stock-counts/:id/open')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER)
+  @Permissions('inventory.adjust')
+  @ApiOperation({ summary: 'Open a draft stock count' })
+  async openStockCount(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: { tenantId?: string; branchId?: string }) {
+    const result = await this.productWorkflow.openCount(id, user);
+    return { status: 'success', message: 'Stock count opened', data: result };
+  }
+
+  @Get('stock-counts')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.AUDITOR)
+  @Permissions('inventory.view')
+  @ApiOperation({ summary: 'List stock counts for the current tenant and outlet scope' })
+  async listStockCounts(@CurrentUser() user: { tenantId?: string; branchId?: string }) {
+    const result = await this.productWorkflow.listCounts(user);
+    return { status: 'success', message: 'Stock counts retrieved', data: result };
+  }
+
+  @Put('stock-counts/:id/lines')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER)
+  @Permissions('inventory.adjust')
+  @ApiOperation({ summary: 'Record or replace counted quantities on an open stock count' })
+  async setStockCountLines(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: InventoryCountLinesDto, @CurrentUser() user: { tenantId?: string; branchId?: string; userId?: string }) {
+    const result = await this.productWorkflow.addCountLines(id, dto.lines, user);
+    return { status: 'success', message: 'Stock count lines saved', data: result };
+  }
+
+  @Get('stock-counts/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.AUDITOR)
+  @Permissions('inventory.view')
+  @ApiOperation({ summary: 'Get stock count and its lines' })
+  async getStockCount(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: { tenantId?: string; branchId?: string }) {
+    const result = await this.productWorkflow.getCount(id, user);
+    return { status: 'success', message: 'Stock count retrieved', data: result };
+  }
+
+  @Post('stock-counts/:id/complete')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER)
+  @Permissions('inventory.adjust')
+  @ApiOperation({ summary: 'Reconcile counted quantities and complete a stock count atomically' })
+  async completeStockCount(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: { tenantId?: string; branchId?: string; userId?: string }) {
+    const result = await this.productWorkflow.completeCount(id, user);
+    return { status: 'success', message: 'Stock count reconciled', data: result };
+  }
+
+  @Post(':id/barcode')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER)
+  @Permissions('products.edit')
+  @ApiOperation({ summary: 'Generate and persist a unique barcode for a product' })
+  async generateBarcode(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: { tenantId?: string; branchId?: string }) {
+    const result = await this.productWorkflow.generateBarcode(id, user);
+    return { status: 'success', message: 'Barcode generated', data: result };
+  }
 
   // ─── CRUD Operations ──────────────────────────────────────────────────
 
@@ -99,7 +178,7 @@ export class ProductController {
   }
 
   @Get()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.PROCUREMENT_OFFICER, BusinessRole.SALES_REPRESENTATIVE, BusinessRole.AUDITOR)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.INVENTORY_OFFICER, BusinessRole.PROCUREMENT_OFFICER, BusinessRole.SALES_REPRESENTATIVE, BusinessRole.AUDITOR)
   @Permissions('products.view')
   @ApiOperation({ summary: 'List products with filters' })
   @ApiOkResponse({ description: 'Paginated list of products' })
@@ -115,15 +194,19 @@ export class ProductController {
   }
 
   @Get('search')
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.SALES_REPRESENTATIVE, BusinessRole.AUDITOR)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.INVENTORY_OFFICER, BusinessRole.SALES_REPRESENTATIVE, BusinessRole.AUDITOR)
   @Permissions('products.view')
   @ApiOperation({ summary: 'Search products by term' })
   @ApiOkResponse({ description: 'Search results' })
-  async search(@Query(ValidationPipe) query: SearchProductsDto) {
+  async search(
+    @Query(ValidationPipe) query: SearchProductsDto,
+    @CurrentUser() user: { tenantId?: string; branchId?: string },
+  ) {
+    if (!user.tenantId) throw new ForbiddenException('Business tenant context is required');
     const result = await this.queryDispatcher.execute(new SearchProductsQuery(
-      query.tenantId,
+      user.tenantId,
       query.query,
-      query.branchId,
+      user.branchId,
       query.limit || 20,
     ));
 
@@ -376,14 +459,19 @@ export class ProductController {
   @ApiOperation({ summary: 'Adjust stock (manual correction)' })
   @ApiCreatedResponse({ description: 'Stock adjustment recorded' })
   @HttpCode(HttpStatus.CREATED)
-  async adjust(@Param('id', ParseUUIDPipe) productId: string, @Body(ValidationPipe) dto: StockAdjustmentDto) {
+  async adjust(
+    @Param('id', ParseUUIDPipe) productId: string,
+    @Body(ValidationPipe) dto: StockAdjustmentDto,
+    @CurrentUser() user: { tenantId?: string; branchId?: string; userId?: string },
+  ) {
+    if (!user.tenantId) throw new ForbiddenException('Business tenant context is required');
     const command = new StockAdjustmentCommand(
-      dto.tenantId,
+      user.tenantId,
       productId,
-      dto.branchId,
+      user.branchId || dto.branchId,
       dto.quantityChange,
       dto.reason,
-      dto.adjustedBy,
+      user.userId,
       new Date(),
       dto.notes,
     );
@@ -403,14 +491,19 @@ export class ProductController {
   @ApiOperation({ summary: 'Record damaged goods' })
   @ApiCreatedResponse({ description: 'Damaged goods recorded' })
   @HttpCode(HttpStatus.CREATED)
-  async recordDamaged(@Param('id', ParseUUIDPipe) productId: string, @Body(ValidationPipe) dto: RecordDamagedGoodsDto) {
+  async recordDamaged(
+    @Param('id', ParseUUIDPipe) productId: string,
+    @Body(ValidationPipe) dto: RecordDamagedGoodsDto,
+    @CurrentUser() user: { tenantId?: string; branchId?: string; userId?: string },
+  ) {
+    if (!user.tenantId) throw new ForbiddenException('Business tenant context is required');
     const command = new RecordDamagedGoodsCommand(
-      dto.tenantId,
+      user.tenantId,
       productId,
-      dto.branchId,
+      user.branchId || dto.branchId,
       dto.quantity,
       dto.reason,
-      dto.damagedBy,
+      user.userId,
       new Date(),
       dto.notes,
     );
@@ -430,14 +523,19 @@ export class ProductController {
   @ApiOperation({ summary: 'Record expired products' })
   @ApiCreatedResponse({ description: 'Expired products recorded' })
   @HttpCode(HttpStatus.CREATED)
-  async recordExpired(@Param('id', ParseUUIDPipe) productId: string, @Body(ValidationPipe) dto: RecordExpiredProductsDto) {
+  async recordExpired(
+    @Param('id', ParseUUIDPipe) productId: string,
+    @Body(ValidationPipe) dto: RecordExpiredProductsDto,
+    @CurrentUser() user: { tenantId?: string; branchId?: string; userId?: string },
+  ) {
+    if (!user.tenantId) throw new ForbiddenException('Business tenant context is required');
     const command = new RecordExpiredProductsCommand(
-      dto.tenantId,
+      user.tenantId,
       productId,
-      dto.branchId,
+      user.branchId || dto.branchId,
       dto.quantity,
       new Date(dto.expiryDate),
-      dto.recordedBy,
+      user.userId,
       new Date(),
       dto.notes,
     );

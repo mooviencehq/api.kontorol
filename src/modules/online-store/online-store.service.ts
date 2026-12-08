@@ -1,12 +1,16 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { ILike, In, IsNull, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { OnlineStoreConfig, OnlineProduct } from './entities';
 import { Product } from '../product/entities/product.entity';
-import { Tenant } from '../../tenant/entities/tenant.entity';
+import { Branch, Tenant } from '../../tenant/entities/tenant.entity';
+import { OrdersService } from '../orders/orders.service';
+import { MissedSalesService } from '../missed-sales/missed-sales.service';
+import { PaymentService } from '../../integrations/payment/payment.service';
 import {
-  OnlineStoreConfigDto, PublishProductDto, UnpublishProductDto, DeliveryZonesDto, OnlineProductsQueryDto,
+  OnlineStoreConfigDto, PublishProductDto, UnpublishProductDto, DeliveryZonesDto, OnlineProductsQueryDto, PublicStoreOrderDto,
 } from './online-store.dto';
 
 @Injectable()
@@ -16,17 +20,21 @@ export class OnlineStoreService {
     @InjectRepository(OnlineProduct) private onlineProductRepo: Repository<OnlineProduct>,
     @InjectRepository(Product) private productRepo: Repository<Product>,
     @InjectRepository(Tenant) private tenantRepo: Repository<Tenant>,
+    @InjectRepository(Branch) private branchRepo: Repository<Branch>,
+    private readonly ordersService: OrdersService,
+    private readonly missedSalesService: MissedSalesService,
+    private readonly paymentService: PaymentService,
+    private readonly appConfig: ConfigService,
   ) {}
 
-  async getConfig(tenantId?: string, branchId?: string): Promise<OnlineStoreConfig> {
+  async getConfig(tenantId?: string, _branchId?: string): Promise<OnlineStoreConfig> {
     if (!tenantId) throw new BadRequestException('Tenant context is required');
 
-    let config = await this.configRepo.findOne({ where: { tenantId, ...(branchId ? { branchId } : {}) } as any });
+    let config = await this.configRepo.findOne({ where: { tenantId }, order: { updatedAt: 'DESC' } });
     if (!config) {
       config = this.configRepo.create({
         id: uuidv4(),
         tenantId,
-        branchId,
         storeName: 'Online Store',
         currency: 'NGN',
         deliveryZones: [],
@@ -38,8 +46,15 @@ export class OnlineStoreService {
     return config;
   }
 
-  async updateConfig(dto: OnlineStoreConfigDto, tenantId?: string, branchId?: string): Promise<OnlineStoreConfig> {
-    const config = await this.getConfig(tenantId, branchId);
+  async updateConfig(dto: OnlineStoreConfigDto, tenantId?: string, _branchId?: string): Promise<OnlineStoreConfig> {
+    const config = await this.getConfig(tenantId);
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    if (dto.fulfilmentBranchId) {
+      const branch = await this.branchRepo.findOne({
+        where: { id: dto.fulfilmentBranchId, tenantId, active: true },
+      });
+      if (!branch) throw new BadRequestException('Fulfilment outlet must be an active outlet in this business');
+    }
     Object.assign(config, dto);
     return this.configRepo.save(config);
   }
@@ -75,6 +90,7 @@ export class OnlineStoreService {
     const onlinePrice = Number(dto.onlinePrice ?? product.sellingPrice ?? 0);
 
     if (onlineProduct) {
+      onlineProduct.branchId = branchId;
       onlineProduct.productName = product.name;
       onlineProduct.onlinePrice = onlinePrice;
       onlineProduct.isVisible = isVisible;
@@ -124,8 +140,8 @@ export class OnlineStoreService {
     return { product, onlineProduct };
   }
 
-  async setDeliveryZones(dto: DeliveryZonesDto, tenantId?: string, branchId?: string): Promise<OnlineStoreConfig> {
-    const config = await this.getConfig(tenantId, branchId);
+  async setDeliveryZones(dto: DeliveryZonesDto, tenantId?: string, _branchId?: string): Promise<OnlineStoreConfig> {
+    const config = await this.getConfig(tenantId);
     config.deliveryZones = dto.zones;
     return this.configRepo.save(config);
   }
@@ -143,15 +159,234 @@ export class OnlineStoreService {
 
   async listPublicProducts(tenantSlug: string, query: OnlineProductsQueryDto = {}): Promise<any> {
     const tenant = await this.resolveTenantBySlug(tenantSlug);
-    const result = await this.listOnlineProducts({ ...query, visibleOnly: true }, tenant.id);
-    return result;
+    const config = await this.getConfig(tenant.id);
+    if (config.status !== 'active') throw new BadRequestException('This online store is not available');
+    const branch = await this.getFulfilmentBranch(tenant.id, config);
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    const [onlineProducts, total] = await this.onlineProductRepo
+      .createQueryBuilder('op')
+      .innerJoin(
+        Product,
+        'product',
+        'product.id = op.productId AND product.tenantId = op.tenantId',
+      )
+      .where('op.tenantId = :tenantId', { tenantId: tenant.id })
+      .andWhere('op.isVisible = true')
+      .andWhere('product.isOnlineVisible = true')
+      .andWhere('product.branchId = :branchId', { branchId: branch.id })
+      .andWhere(query.search?.trim() ? '(product.name ILIKE :search OR product.sku ILIKE :search OR product.barcode ILIKE :search)' : '1 = 1',
+        query.search?.trim() ? { search: `%${query.search.trim()}%` } : {})
+      .andWhere(query.search?.trim() ? 'product.stockQty > 0' : '1 = 1')
+      .orderBy('op.createdAt', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+    const products = await this.productRepo.find({
+      where: {
+        tenantId: tenant.id,
+        branchId: branch.id,
+        id: In(onlineProducts.map((item) => item.productId).filter(Boolean)),
+        isOnlineVisible: true,
+      },
+    });
+    const productsById = new Map(products.map((product) => [product.id, product]));
+    const items = onlineProducts.flatMap((onlineProduct) => {
+      const product = productsById.get(onlineProduct.productId || '');
+      if (!product) return [];
+      return [{
+        ...onlineProduct,
+        productName: product.name,
+        onlinePrice: Number(onlineProduct.onlinePrice ?? product.sellingPrice),
+        stockQty: Number(product.stockQty),
+        isPurchasable: Boolean(onlineProduct.isPurchasable && product.isOnlinePurchasable),
+        isPrescriptionRequired: product.isPrescriptionRequired,
+        isFeatured: product.isFeatured,
+        images: product.images,
+        available: Number(product.stockQty) > 0,
+      }];
+    });
+    const searchTerm = query.search?.trim();
+    if (searchTerm && page === 1) {
+      if (items.length) {
+        await this.missedSalesService.resolveSearch(tenant.id, branch.id, searchTerm);
+      } else {
+        const candidates = await this.productRepo.find({
+          where: [
+            { tenantId: tenant.id, branchId: branch.id, isOnlineVisible: true, name: ILike(`%${searchTerm}%`) },
+            { tenantId: tenant.id, branchId: branch.id, isOnlineVisible: true, sku: ILike(`%${searchTerm}%`) },
+            { tenantId: tenant.id, branchId: branch.id, isOnlineVisible: true, barcode: ILike(`%${searchTerm}%`) },
+          ],
+        });
+        const published = candidates.length
+          ? await this.onlineProductRepo.find({
+              where: { tenantId: tenant.id, productId: In(candidates.map((product) => product.id)), isVisible: true },
+            })
+          : [];
+        const publishedIds = new Set(published.map((product) => product.productId));
+        const outOfStock = candidates.find((product) => publishedIds.has(product.id) && Number(product.stockQty) <= 0);
+        await this.missedSalesService.recordSearch(
+          tenant.id,
+          branch.id,
+          searchTerm,
+          outOfStock ? 'Out of stock' : 'Not stocked',
+          outOfStock,
+        );
+      }
+    }
+    return { items, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
   }
 
-  async createPublicOrder(tenantSlug: string, dto: any): Promise<any> {
+  async createPublicOrder(tenantSlug: string, dto: PublicStoreOrderDto): Promise<any> {
     const tenant = await this.resolveTenantBySlug(tenantSlug);
-    // Reuse order service? For now record as online store product purchase by creating an order via pos/orders is complex.
-    // Return a simple acknowledgement referencing tenant.
-    return { tenantId: tenant.id, status: 'received', ...dto };
+    const config = await this.getConfig(tenant.id);
+    if (config.status !== 'active') throw new BadRequestException('This online store is not available');
+    if (!Array.isArray(dto.items) || dto.items.length === 0) {
+      throw new BadRequestException('Add at least one product to your order');
+    }
+
+    const branch = await this.getFulfilmentBranch(tenant.id, config);
+    const quantities = new Map<string, number>();
+    for (const item of dto.items) {
+      quantities.set(item.productId, (quantities.get(item.productId) || 0) + item.quantity);
+    }
+    const productIds = Array.from(quantities.keys());
+    const [products, onlineProducts] = await Promise.all([
+      this.productRepo.find({ where: { tenantId: tenant.id, branchId: branch.id, id: In(productIds) } }),
+      this.onlineProductRepo.find({
+        where: [
+          { tenantId: tenant.id, branchId: branch.id, productId: In(productIds), isVisible: true },
+          { tenantId: tenant.id, branchId: IsNull(), productId: In(productIds), isVisible: true },
+        ],
+      }),
+    ]);
+    const productById = new Map(products.map((product) => [product.id, product]));
+    const onlineById = new Map(onlineProducts.map((product) => [product.productId, product]));
+    const orderItems = productIds.map((productId) => {
+      const product = productById.get(productId);
+      const onlineProduct = onlineById.get(productId);
+      const quantity = quantities.get(productId) || 0;
+      if (!product || !onlineProduct || !product.isOnlineVisible || !onlineProduct.isVisible) {
+        throw new BadRequestException('One or more products are not available in this store');
+      }
+      if (!product.isOnlinePurchasable || !onlineProduct.isPurchasable) {
+        throw new BadRequestException(`${product.name} is not available for online purchase`);
+      }
+      if (product.isPrescriptionRequired) {
+        throw new BadRequestException(`${product.name} requires prescription verification and cannot be purchased online yet`);
+      }
+      if (Number(product.stockQty) < quantity) {
+        throw new BadRequestException(`Insufficient stock for ${product.name}`);
+      }
+      return {
+        productId: product.id,
+        quantity,
+        unitPrice: Number(onlineProduct.onlinePrice ?? product.sellingPrice),
+      };
+    });
+
+    const deliveryMode = dto.deliveryMode || 'pickup';
+    const deliveryZone = deliveryMode === 'delivery'
+      ? (config.deliveryZones || []).find((zone: any) => zone.name === dto.deliveryZone || zone.id === dto.deliveryZone)
+      : undefined;
+    if (deliveryMode === 'delivery' && (!deliveryZone || !dto.deliveryAddress)) {
+      throw new BadRequestException('Choose a valid delivery zone and provide a delivery address');
+    }
+    const paymentMethod = dto.paymentMethod || 'transfer';
+    if (!(config.paymentMethods || []).includes(paymentMethod)) {
+      throw new BadRequestException('The selected payment method is not enabled for this store');
+    }
+    if (!['card', 'transfer', 'cod'].includes(paymentMethod)) {
+      throw new BadRequestException('The selected payment method is not supported');
+    }
+    const deliveryFee = deliveryZone ? Number(deliveryZone.fee || 0) : 0;
+    if (!Number.isFinite(deliveryFee) || deliveryFee < 0) {
+      throw new BadRequestException('The configured delivery fee is invalid');
+    }
+
+    const order = await this.ordersService.create({
+      customerName: dto.customerName,
+      channel: 'Online Store',
+      items: orderItems,
+      deliveryFee,
+      currency: config.currency || 'NGN',
+      status: 'pending',
+      paymentStatus: 'unpaid',
+      paymentMethod,
+      notes: JSON.stringify({
+        customerEmail: dto.customerEmail,
+        customerPhone: dto.customerPhone,
+        deliveryMode,
+        deliveryZone: deliveryZone?.name,
+        deliveryAddress: dto.deliveryAddress,
+      }),
+    }, tenant.id, branch.id);
+    if (paymentMethod === 'cod') return order;
+
+    const frontendUrl = this.appConfig.get<string>('FRONTEND_URL') ||
+      (this.appConfig.get('NODE_ENV') === 'production' ? '' : 'http://localhost:3000');
+    if (!frontendUrl) {
+      throw new ServiceUnavailableException({
+        message: 'The order was saved but the payment return URL is not configured',
+        orderId: order.id,
+      });
+    }
+    const callbackUrl = new URL(`/store/${encodeURIComponent(tenant.slug)}`, frontendUrl);
+    callbackUrl.searchParams.set('orderId', order.id);
+    try {
+      const payment = await this.paymentService.initializeTransaction({
+        email: dto.customerEmail,
+        amount: Number(order.total),
+        currency: config.currency || 'NGN',
+        callbackUrl: callbackUrl.toString(),
+        reference: `KONT-${order.id}`,
+        metadata: {
+          orderId: order.id,
+          tenantId: tenant.id,
+          customerName: dto.customerName,
+          description: `Order ${order.orderNumber}`,
+        },
+      });
+      await this.ordersService.update(order.id, { paymentReference: payment.reference }, tenant.id);
+      return { ...order, payment };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Payment provider request failed';
+      throw new ServiceUnavailableException({
+        message: `Order ${order.orderNumber} was saved but payment setup failed: ${message}`,
+        orderId: order.id,
+      });
+    }
+  }
+
+  async verifyPublicOrderPayment(tenantSlug: string, orderId: string): Promise<any> {
+    const tenant = await this.resolveTenantBySlug(tenantSlug);
+    const order = await this.ordersService.findOne(orderId, tenant.id);
+    const config = await this.getConfig(tenant.id);
+    if (!order.paymentReference) throw new BadRequestException('This order has no initialized online payment');
+    if (order.paymentStatus === 'paid') return { paymentStatus: 'paid', orderId: order.id };
+
+    const result = await this.paymentService.verifyTransaction(order.paymentReference);
+    if (result.status === 'success') {
+      const expectedCurrency = String(config.currency || 'NGN').toUpperCase();
+      if (result.reference !== order.paymentReference ||
+          Number(result.amount).toFixed(2) !== Number(order.total).toFixed(2) ||
+          String(result.currency).toUpperCase() !== expectedCurrency) {
+        throw new BadRequestException('The verified payment amount or currency does not match this order');
+      }
+      await this.ordersService.update(order.id, { paymentStatus: 'paid' }, tenant.id);
+    }
+    return { paymentStatus: result.status, orderId: order.id, provider: result.provider };
+  }
+
+  private async getFulfilmentBranch(tenantId: string, config: OnlineStoreConfig): Promise<Branch> {
+    const branch = config.fulfilmentBranchId
+      ? await this.branchRepo.findOne({ where: { id: config.fulfilmentBranchId, tenantId, active: true } })
+      : await this.branchRepo.findOne({
+          where: [{ tenantId, active: true, fulfilmentOutlet: true }, { tenantId, active: true, isPrimary: true }],
+          order: { fulfilmentOutlet: 'DESC' },
+        });
+    if (!branch) throw new BadRequestException('Configure an active fulfilment outlet before opening the online store');
+    return branch;
   }
 
   async findOne(id: string, tenantId?: string): Promise<any> {

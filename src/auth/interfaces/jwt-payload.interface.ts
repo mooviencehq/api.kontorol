@@ -8,6 +8,7 @@ export interface JwtPayload {
   tenantId?: string;
   tenantSlug?: string;
   businessName?: string;
+  branchId?: string;
   mfaEnabled?: boolean;
   iat?: number;
   exp?: number;

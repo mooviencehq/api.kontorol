@@ -4,28 +4,30 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
 import { JwtPayload } from '../interfaces/jwt-payload.interface';
 import { TokensService } from '../tokens.service';
-
+import { getJwtSecret } from '../jwt.config';
+import { PermissionService } from '../../core/permissions/permission.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
     private configService: ConfigService,
     private tokensService: TokensService,
+    private permissionService: PermissionService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey: configService.get<string>('JWT_SECRET') || 'default-secret'
+      secretOrKey: getJwtSecret(configService),
     });
   }
 
   async validate(payload: JwtPayload) {
-    // Payload is validated by Passport-JWT (signature, expiry, issuer)
-    // Here we can add additional checks: is user still active, not suspended, etc.
+    // Payload is validated by Passport-JWT (signature, expiry).
+    // Additional checks: the user still exists and is not suspended.
     const user = await this.tokensService.validateUser(payload.sub);
 
     if (!user) {
-      throw new UnauthorizedException('User no longer exists or is suspended');
+      throw new UnauthorizedException('User no longer exists');
     }
 
     if (user.suspended) {
@@ -42,11 +44,16 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       firstName: user.firstName,
       lastName: user.lastName,
       roles: user.roles,
-      permissions: user.permissions,
+      permissions: user.permissionOverrides ?? user.permissions ?? this.permissionService.getAllPermissionsForRoles(user.roles),
       tenantId: user.tenantId,
+      branchId: user.branchId,
+      outletIds: user.allowedBranchIds,
+      outletRestricted: user.outletRestricted,
+      tenantBranchIds: user.tenantBranchIds,
       tenantSlug: user.tenant?.slug,
       businessName: user.tenant?.name,
       mfaEnabled: user.mfaEnabled,
+      mustChangePassword: user.mustChangePassword,
     };
   }
 }

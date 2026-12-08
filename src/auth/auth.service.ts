@@ -2,27 +2,45 @@ import {
   Injectable,
   UnauthorizedException,
   ConflictException,
-  BadRequestException,
   NotFoundException,
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { Repository, LessThan } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { RegisterDto, UpdateProfileDto } from './dto/auth.dto';
 import { BusinessRole } from '../core/roles/roles.enum';
 import { User, VerificationCode } from './entities/user.entity';
-import { Tenant } from '../tenant/entities/tenant.entity';
-import { TokensService } from './tokens.service';
+import { Tenant, Branch } from '../tenant/entities/tenant.entity';
+import { BusinessProfile } from '../modules/business/entities/business-profile.entity';
+import { TokensService, UserSession } from './tokens.service';
 import { EmailService } from '../integrations/email/email.service';
 import { buildOtpEmail } from '../integrations/email/email-template';
 import { PermissionService } from '../core/permissions/permission.service';
 import { generateTotpSecret, verifyTotp, buildOtpAuthUri } from './totp';
+import { MFA_CHALLENGE_PURPOSE } from './jwt.config';
 
 const OTP_TTL_MINUTES = 10;
 const OTP_LENGTH = 6;
+
+export interface AuthIdentity {
+  userId: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  roles: BusinessRole[];
+  permissions: string[];
+  tenantId?: string;
+  tenantSlug?: string;
+  businessName?: string;
+  onboardingCompleted?: boolean;
+  branchId?: string;
+  mfaEnabled: boolean;
+  mustChangePassword: boolean;
+}
 
 @Injectable()
 export class AuthService {
@@ -39,6 +57,7 @@ export class AuthService {
     private emailService: EmailService,
     private configService: ConfigService,
     private permissionService: PermissionService,
+    private jwtService: JwtService,
   ) {}
 
   // ─── Registration ─────────────────────────────────────────────────────
@@ -88,6 +107,7 @@ export class AuthService {
         // Always require email verification via OTP.
         emailVerified: false,
         mfaEnabled: false,
+        mustChangePassword: false,
         suspended: false,
         tenantId: tenant?.id,
       });
@@ -96,6 +116,38 @@ export class AuthService {
 
       if (tenant) {
         await tenants.update(tenant.id, { ownerId: user.id });
+
+        // Every business starts with a profile row (so profile-level settings
+        // such as tax and receipt preferences have somewhere to live) and a
+        // primary outlet (so the outlet switcher and branch scoping work from
+        // the first login).
+        const profiles = manager.getRepository(BusinessProfile);
+        await profiles.save(
+          profiles.create({
+            tenantId: tenant.id,
+            name: tenant.name,
+            legalName: tenant.legalName,
+            description: '',
+            email,
+            phone: tenant.phone,
+            logoUrl: tenant.logoUrl,
+            createdBy: userId,
+            updatedBy: userId,
+          }),
+        );
+
+        const branches = manager.getRepository(Branch);
+        await branches.save(
+          branches.create({
+            tenantId: tenant.id,
+            name: 'Main outlet',
+            code: 'MAIN',
+            isPrimary: true,
+            active: true,
+            email,
+            country: 'Nigeria',
+          }),
+        );
       }
 
       return user;
@@ -143,6 +195,7 @@ export class AuthService {
       trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
       ownerId: null,
       currency: 'NGN',
+      onboardingCompleted: false,
     });
 
     return tenantRepo.save(tenant);
@@ -150,7 +203,7 @@ export class AuthService {
 
   // ─── Login ────────────────────────────────────────────────────────────
 
-  async validateUser(email: string, password: string) {
+  async validateUser(email: string, password: string): Promise<AuthIdentity | null> {
     const user = await this.userRepo
       .createQueryBuilder('user')
       .addSelect('user.passwordHash')
@@ -167,42 +220,20 @@ export class AuthService {
       throw new UnauthorizedException('Account suspended');
     }
 
-    return {
-      userId: user.id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      roles: user.roles,
-      permissions: user.permissions || [],
-      tenantId: user.tenantId,
-      tenantSlug: user.tenant?.slug,
-      businessName: user.tenant?.name,
-      mfaEnabled: user.mfaEnabled,
-    };
+    return this.toIdentity(user);
   }
 
   async updateProfile(userId: string, dto: UpdateProfileDto) {
-    const user = await this.userRepo.findOne({ where: { id: userId }, relations: ['tenant'] })
-    if (!user) throw new Error('User not found')
-    if (dto.firstName) user.firstName = dto.firstName
-    if (dto.lastName) user.lastName = dto.lastName
-    await this.userRepo.save(user)
+    const user = await this.userRepo.findOne({ where: { id: userId }, relations: ['tenant'] });
+    if (!user) throw new NotFoundException('User not found');
+    if (dto.firstName) user.firstName = dto.firstName;
+    if (dto.lastName) user.lastName = dto.lastName;
+    await this.userRepo.save(user);
     if (dto.businessName && user.tenant) {
-      user.tenant.name = dto.businessName
-      await this.tenantRepo.save(user.tenant)
+      user.tenant.name = dto.businessName;
+      await this.tenantRepo.save(user.tenant);
     }
-    return {
-      userId: user.id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      roles: user.roles,
-      permissions: user.permissions,
-      tenantId: user.tenantId,
-      tenantSlug: user.tenant?.slug,
-      businessName: user.tenant?.name,
-      mfaEnabled: user.mfaEnabled,
-    }
+    return this.toIdentity(user);
   }
 
   /**
@@ -236,6 +267,39 @@ export class AuthService {
     return this.tokensService.generateTokens(user, deviceInfo);
   }
 
+  // ─── MFA ──────────────────────────────────────────────────────────────
+
+  /**
+   * Short-lived token proving the password step passed, so the client can
+   * complete the second factor without re-sending credentials.
+   */
+  createMfaChallenge(userId: string): { mfaToken: string; expiresIn: number } {
+    const mfaToken = this.jwtService.sign(
+      { sub: userId, purpose: MFA_CHALLENGE_PURPOSE },
+      { expiresIn: '5m' },
+    );
+    return { mfaToken, expiresIn: 300 };
+  }
+
+  /** Verify a TOTP (or recovery) code against a challenge token. */
+  async verifyMfaChallenge(mfaToken: string, code: string): Promise<AuthIdentity | null> {
+    let payload: any;
+    try {
+      payload = this.jwtService.verify(mfaToken);
+    } catch {
+      return null;
+    }
+
+    if (!payload || payload.purpose !== MFA_CHALLENGE_PURPOSE || !payload.sub) {
+      return null;
+    }
+
+    const valid = await this.verifyLoginMfa(payload.sub, code);
+    if (!valid) return null;
+
+    return this.getIdentityById(payload.sub);
+  }
+
   /** Verify a TOTP code for a user who has MFA enabled. */
   async verifyLoginMfa(userId: string, code: string): Promise<boolean> {
     const user = await this.userRepo.findOne({ where: { id: userId } });
@@ -254,7 +318,7 @@ export class AuthService {
     return false;
   }
 
-  async verifyLoginOtp(email: string, otp: string) {
+  async verifyLoginOtp(email: string, otp: string): Promise<AuthIdentity | null> {
     const code = await this.consumeOtp(otp, 'login');
     if (!code || code.email.toLowerCase() !== email.toLowerCase().trim()) return null;
 
@@ -266,18 +330,16 @@ export class AuthService {
 
     if (!user || user.suspended) return null;
 
-    return {
-      userId: user.id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      roles: user.roles,
-      permissions: user.permissions || [],
-      tenantId: user.tenantId,
-      tenantSlug: user.tenant?.slug,
-      businessName: user.tenant?.name,
-      mfaEnabled: user.mfaEnabled,
-    };
+    // Entering a code that was mailed to this address proves control of the
+    // mailbox, so an account that never confirmed its signup email becomes
+    // verified here. Without this the guard rejects every request the fresh
+    // token is used for, leaving the user stuck in a login loop.
+    if (!user.emailVerified) {
+      await this.userRepo.update(user.id, { emailVerified: true });
+      user.emailVerified = true;
+    }
+
+    return this.toIdentity(user);
   }
 
   async issueLoginOtp(email: string) {
@@ -299,6 +361,20 @@ export class AuthService {
     return this.tokensService.revokeUserTokens(userId);
   }
 
+  // ─── Sessions / devices ───────────────────────────────────────────────
+
+  async getSessions(userId: string, currentRefreshToken?: string): Promise<UserSession[]> {
+    return this.tokensService.listSessions(userId, currentRefreshToken);
+  }
+
+  async revokeSession(userId: string, sessionId: string): Promise<boolean> {
+    return this.tokensService.revokeSession(userId, sessionId);
+  }
+
+  async revokeAllSessions(userId: string, keepRefreshToken?: string): Promise<number> {
+    return this.tokensService.revokeOtherSessions(userId, keepRefreshToken);
+  }
+
   // ─── Password reset ───────────────────────────────────────────────────
 
   async requestPasswordReset(email: string) {
@@ -318,14 +394,26 @@ export class AuthService {
     if (!user) return false;
 
     user.passwordHash = await bcrypt.hash(newPassword, 12);
-    await this.userRepo.update(user.id, { passwordHash: user.passwordHash });
+    await this.userRepo.update(user.id, {
+      passwordHash: user.passwordHash,
+      mustChangePassword: false,
+    });
 
     // A password reset invalidates every existing session.
     await this.tokensService.revokeUserTokens(user.id);
     return true;
   }
 
-  async changePassword(userId: string, currentPassword: string, newPassword: string) {
+  /**
+   * Change the password for a signed-in user. Every other session is revoked;
+   * the caller's own session can be kept so the user is not logged out mid-flow.
+   */
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    keepRefreshToken?: string,
+  ) {
     const user = await this.userRepo
       .createQueryBuilder('user')
       .addSelect('user.passwordHash')
@@ -337,12 +425,16 @@ export class AuthService {
     const isValid = await bcrypt.compare(currentPassword, user.passwordHash);
     if (!isValid) return false;
 
-    await this.userRepo.update(userId, { passwordHash: await bcrypt.hash(newPassword, 12) });
-    await this.tokensService.revokeUserTokens(userId);
+    await this.userRepo.update(userId, {
+      passwordHash: await bcrypt.hash(newPassword, 12),
+      mustChangePassword: false,
+    });
+
+    await this.tokensService.revokeOtherSessions(userId, keepRefreshToken);
     return true;
   }
 
-  // ─── MFA ──────────────────────────────────────────────────────────────
+  // ─── MFA enrollment ───────────────────────────────────────────────────
 
   /**
    * Two-step enrollment: the first call issues a secret + recovery codes and
@@ -432,7 +524,7 @@ export class AuthService {
 
   // ─── Profile ──────────────────────────────────────────────────────────
 
-  async getUserById(userId: string) {
+  async getUserById(userId: string): Promise<User> {
     const user = await this.userRepo.findOne({
       where: { id: userId },
       relations: ['tenant'],
@@ -441,7 +533,34 @@ export class AuthService {
     return user;
   }
 
+  async getIdentityById(userId: string): Promise<AuthIdentity | null> {
+    const user = await this.userRepo.findOne({
+      where: { id: userId },
+      relations: ['tenant'],
+    });
+    if (!user || user.suspended) return null;
+    return this.toIdentity(user);
+  }
+
   // ─── Helpers ──────────────────────────────────────────────────────────
+
+  private toIdentity(user: User): AuthIdentity {
+    return {
+      userId: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      roles: user.roles,
+      permissions: user.permissionOverrides ?? (user.permissions || []),
+      tenantId: user.tenantId,
+      tenantSlug: user.tenant?.slug,
+      businessName: user.tenant?.name,
+      onboardingCompleted: user.tenant?.onboardingCompleted ?? true,
+      branchId: user.branchId,
+      mfaEnabled: user.mfaEnabled,
+      mustChangePassword: Boolean(user.mustChangePassword),
+    };
+  }
 
   private async issueOtp(email: string, purpose: 'password_reset' | 'email_verification' | 'login') {
     // Only one live code per email/purpose.

@@ -144,6 +144,34 @@ export class LoginMfaDto extends LoginDto {
   mfaCode?: string;
 }
 
+// ─── Verify login OTP ───────────────────────────────────────────────────
+
+export class VerifyLoginOtpDto {
+  @ApiProperty({ example: 'user@example.com' })
+  @IsEmail()
+  email: string;
+
+  @ApiProperty({ description: 'Six-digit code sent to the user email' })
+  @IsString()
+  @MinLength(6)
+  @MaxLength(6)
+  otp: string;
+}
+
+// ─── Verify MFA challenge ───────────────────────────────────────────────
+
+export class VerifyMfaDto {
+  @ApiProperty({ description: 'Short-lived token returned after the OTP step' })
+  @IsString()
+  mfaToken: string;
+
+  @ApiProperty({ description: 'TOTP code from the authenticator app, or a recovery code' })
+  @IsString()
+  @MinLength(6)
+  @MaxLength(12)
+  code: string;
+}
+
 // ─── Verify Email ───────────────────────────────────────────────────────
 
 export class VerifyEmailDto {
@@ -179,6 +207,16 @@ export class InviteUserDto {
   @IsArray()
   @IsOptional()
   permissions?: string[];
+}
+
+// ─── Disable MFA ────────────────────────────────────────────────────────
+
+export class DisableMfaDto {
+  @ApiProperty({ example: 'currentPassword123!', description: 'Current account password' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(128)
+  password: string;
 }
 
 // ─── Profile update ─────────────────────────────────────────────────────

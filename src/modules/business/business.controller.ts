@@ -1,3 +1,5 @@
+import { ChangePlanDto } from './dto/plan.dto';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
   Controller,
   Get,
@@ -32,7 +34,7 @@ import { TransformInterceptor } from '../../common/guards/transform.interceptor'
 import { ApiResponseDto } from '../../common/dto/api-response.dto';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { ValidationPipe } from '@nestjs/common';
-import { CreateBusinessDto, InviteEmployeeDto, UpdateEmployeeDto } from './dto/create-business.dto';
+import { CompleteBusinessOnboardingDto, CreateBusinessDto, InviteEmployeeDto, UpdateEmployeeDto } from './dto/create-business.dto';
 
 @ApiTags('Business')
 @ApiBearerAuth()
@@ -94,6 +96,42 @@ export class BusinessController {
     };
   }
 
+  @Get('plan')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.PLATFORM_ADMIN, BusinessRole.BILLING_ADMIN)
+  @Permissions('tenant.subscription')
+  @ApiOperation({ summary: 'Current plan, usage against its limits, and the plan catalogue' })
+  @ApiOkResponse({ description: 'Plan overview' })
+  async plan(@CurrentUser() user: any) {
+    const data = await this.businessService.getPlanOverview(user.tenantId);
+    return {
+      status: 'success' as const,
+      message: 'Plan retrieved',
+      data,
+      meta: { timestamp: new Date().toISOString() },
+    };
+  }
+
+  @Get('me/onboarding')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('tenant.view')
+  @ApiOperation({ summary: 'Get the current business onboarding profile' })
+  async getOnboarding(@CurrentUser() user: any) {
+    const data = await this.businessService.getOnboarding(user.tenantId);
+    return { status: 'success' as const, message: 'Business onboarding retrieved', data };
+  }
+
+  @Put('me/onboarding')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('tenant.manage')
+  @ApiOperation({ summary: 'Save the current business profile, branding, and primary outlet' })
+  async completeOnboarding(
+    @Body(ValidationPipe) dto: CompleteBusinessOnboardingDto,
+    @CurrentUser() user: any,
+  ) {
+    const data = await this.businessService.completeOnboarding(user.tenantId, user.userId, dto);
+    return { status: 'success' as const, message: 'Business setup saved', data };
+  }
+
   @Get(':id')
   @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BUSINESS_OWNER)
   @Permissions('tenant.view', 'dashboard.view')
@@ -121,6 +159,21 @@ export class BusinessController {
       status: 'success' as const,
       message: 'Business retrieved',
       data: result,
+    };
+  }
+
+  @Patch('plan')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.PLATFORM_ADMIN, BusinessRole.BILLING_ADMIN)
+  @Permissions('tenant.subscription')
+  @ApiOperation({ summary: 'Change the subscription plan for the current business' })
+  @ApiOkResponse({ description: 'Plan changed' })
+  async changePlan(@Body(ValidationPipe) dto: ChangePlanDto, @CurrentUser() user: any) {
+    const data = await this.businessService.changePlan(user.tenantId, dto.plan);
+    return {
+      status: 'success' as const,
+      message: `Your business is now on the ${dto.plan} plan`,
+      data,
+      meta: { timestamp: new Date().toISOString() },
     };
   }
 

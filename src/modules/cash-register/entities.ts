@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 
 @Entity('cash_sessions')
 export class CashSession {
@@ -32,4 +32,28 @@ export class CashSession {
   createdAt: Date;
   @UpdateDateColumn()
   updatedAt: Date;
+}
+
+@Entity('cash_movements')
+@Index('idx_cash_movements_tenant_session', ['tenantId', 'sessionId'])
+@Index('idx_cash_movements_branch', ['branchId'])
+export class CashMovement {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+  @Column({ type: 'uuid' })
+  tenantId: string;
+  @Column({ type: 'uuid' })
+  branchId: string;
+  @Column({ type: 'uuid' })
+  sessionId: string;
+  @Column({ type: 'varchar', length: 20 })
+  type: 'deposit' | 'withdrawal';
+  @Column({ type: 'decimal', precision: 12, scale: 2 })
+  amount: number;
+  @Column({ type: 'text' })
+  reason: string;
+  @Column({ type: 'uuid' })
+  actorId: string;
+  @CreateDateColumn()
+  createdAt: Date;
 }

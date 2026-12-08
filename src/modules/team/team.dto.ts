@@ -1,4 +1,12 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsBoolean, IsDateString } from 'class-validator';
+import {
+  ArrayMinSize,
+  IsArray,
+  IsDateString,
+  IsOptional,
+  IsString,
+  IsUUID,
+  IsEmail,
+} from 'class-validator';
 
 export class CreateTeamDto {
   @IsOptional()
@@ -8,7 +16,7 @@ export class CreateTeamDto {
   @IsString()
   userName?: string;
   @IsOptional()
-  @IsString()
+  @IsEmail()
   email?: string;
   @IsOptional()
   @IsString()
@@ -22,6 +30,11 @@ export class CreateTeamDto {
   @IsOptional()
   @IsDateString()
   joinedAt?: Date;
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsUUID('4', { each: true })
+  branchIds?: string[];
 }
 
 
@@ -33,7 +46,7 @@ export class UpdateTeamDto {
   @IsString()
   userName?: string;
   @IsOptional()
-  @IsString()
+  @IsEmail()
   email?: string;
   @IsOptional()
   @IsString()
@@ -47,4 +60,22 @@ export class UpdateTeamDto {
   @IsOptional()
   @IsDateString()
   joinedAt?: Date;
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsUUID('4', { each: true })
+  branchIds?: string[];
+}
+
+export class UpdateOutletsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsUUID('4', { each: true })
+  branchIds: string[];
+}
+
+export class UpdatePermissionsDto {
+  @IsArray()
+  @IsString({ each: true })
+  permissions: string[];
 }

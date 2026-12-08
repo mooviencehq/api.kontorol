@@ -13,12 +13,15 @@ import {
   HttpCode,
   HttpStatus,
   UseFilters,
+  ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiForbiddenResponse } from '@nestjs/swagger';
 import { PermissionsGuard } from '../core/permissions/permissions.guard';
 import { Permissions, Roles } from '../common/decorators/roles.decorator';
 import { BusinessRole } from '../core/roles/roles.enum';
 import { TenantService } from './tenant.service';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { TeamService } from '../modules/team/team.service';
 import { RequestIdInterceptor } from '../common/interceptors/request-id.interceptor';
 import { TransformInterceptor } from '../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../common/filters/all-exceptions.filter';
@@ -32,7 +35,22 @@ import { ApiResponseDto } from '../common/dto/api-response.dto';
 @UseFilters(AllExceptionsFilter)
 @Controller('tenants')
 export class TenantController {
-  constructor(private tenantService: TenantService) {}
+  constructor(
+    private tenantService: TenantService,
+    private teamService: TeamService,
+  ) {}
+
+  /**
+   * Multi-tenant isolation: an authenticated user may only reach their own
+   * business unless they are a platform admin.
+   */
+  private assertTenantScope(user: any, tenantId: string): void {
+    if (!user) throw new ForbiddenException('Authentication required');
+    const isPlatformAdmin = Array.isArray(user.roles) && user.roles.includes(BusinessRole.PLATFORM_ADMIN);
+    if (!isPlatformAdmin && user.tenantId !== tenantId) {
+      throw new ForbiddenException('You do not have access to this business');
+    }
+  }
 
   // ─── Tenant CRUD ──────────────────────────────────────────────────────
 
@@ -201,7 +219,8 @@ export class TenantController {
   @Permissions('tenant.view', 'tenant.branches')
   @ApiOperation({ summary: 'List branches for a tenant' })
   @ApiOkResponse({ description: 'List of branches' })
-  async listBranches(@Param('id', ParseUUIDPipe) id: string) {
+  async listBranches(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    this.assertTenantScope(user, id);
     const branches = await this.tenantService.listBranches(id);
 
     return {
@@ -217,7 +236,8 @@ export class TenantController {
   @ApiOperation({ summary: 'Create a branch for a tenant' })
   @ApiCreatedResponse({ description: 'Branch created' })
   @HttpCode(HttpStatus.CREATED)
-  async createBranch(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: BranchCreateDto) {
+  async createBranch(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: BranchCreateDto, @CurrentUser() user: any) {
+    this.assertTenantScope(user, id);
     const branch = await this.tenantService.createBranch(id, dto);
 
     return {
@@ -233,7 +253,10 @@ export class TenantController {
   @ApiOperation({ summary: 'Update a branch' })
   @ApiOkResponse({ description: 'Branch updated' })
   @ApiNotFoundResponse({ description: 'Branch not found' })
-  async updateBranch(@Param('branchId', ParseUUIDPipe) branchId: string, @Body(ValidationPipe) dto: BranchUpdateDto) {
+  async updateBranch(@Param('branchId', ParseUUIDPipe) branchId: string, @Body(ValidationPipe) dto: BranchUpdateDto, @CurrentUser() user: any) {
+    const existing = await this.tenantService.findBranchById(branchId);
+    if (!existing) throw new ForbiddenException('Branch not found');
+    this.assertTenantScope(user, existing.tenantId);
     const branch = await this.tenantService.updateBranch(branchId, dto as any);
 
     return {
@@ -250,7 +273,10 @@ export class TenantController {
   @ApiOkResponse({ description: 'Branch deleted' })
   @ApiNotFoundResponse({ description: 'Branch not found' })
   @HttpCode(HttpStatus.OK)
-  async deleteBranch(@Param('branchId', ParseUUIDPipe) branchId: string) {
+  async deleteBranch(@Param('branchId', ParseUUIDPipe) branchId: string, @CurrentUser() user: any) {
+    const existing = await this.tenantService.findBranchById(branchId);
+    if (!existing) throw new ForbiddenException('Branch not found');
+    this.assertTenantScope(user, existing.tenantId);
     await this.tenantService.deleteBranch(branchId);
 
     return {
@@ -267,18 +293,23 @@ export class TenantController {
   @ApiOperation({ summary: 'Invite a user to a tenant' })
   @ApiCreatedResponse({ description: 'Invitation sent' })
   @HttpCode(HttpStatus.CREATED)
-  async inviteUser(@Param('id', ParseUUIDPipe) tenantId: string, @Body(ValidationPipe) dto: InviteUserDto) {
-    // In production, this would create an invitation record and send email
+  async inviteUser(@Param('id', ParseUUIDPipe) tenantId: string, @Body(ValidationPipe) dto: InviteUserDto, @CurrentUser() user: any) {
+    this.assertTenantScope(user, tenantId);
+    const result = await this.teamService.invite(dto, tenantId, undefined, user?.userId);
     return {
       status: 'success' as const,
       message: 'Invitation sent successfully',
       data: {
-        email: dto.email,
-        role: dto.role,
+        id: result.record.id,
+        email: result.record.email,
+        firstName: result.record.firstName,
+        lastName: result.record.lastName,
+        role: result.record.roles?.[0],
         outlet: dto.outlet,
         outletAccess: dto.outletAccess,
+        temporaryPassword: result.temporaryPassword,
       },
-      meta: { requestId: (TenantController as any).requestId, timestamp: new Date().toISOString() },
+      meta: { timestamp: new Date().toISOString() },
     };
   }
 
@@ -288,14 +319,14 @@ export class TenantController {
   @ApiOperation({ summary: 'Update user role and permissions' })
   @ApiOkResponse({ description: 'Role updated' })
   @ApiNotFoundResponse({ description: 'User not found' })
-  async updateUserRole(@Param('userId', ParseUUIDPipe) userId: string, @Body(ValidationPipe) dto: UpdateUserRoleDto) {
-    // In production, update user role in database
+  async updateUserRole(@Param('userId', ParseUUIDPipe) userId: string, @Body(ValidationPipe) dto: UpdateUserRoleDto, @CurrentUser() user: any) {
+    const result = await this.teamService.updateRole(userId, dto, user?.tenantId);
     return {
       status: 'success' as const,
       message: 'User role updated successfully',
       data: {
         userId,
-        role: dto.role,
+        role: result.record.roles?.[0],
         outlet: dto.outlet,
         outletAccess: dto.outletAccess,
       },

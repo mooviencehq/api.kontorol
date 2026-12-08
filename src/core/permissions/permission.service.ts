@@ -47,6 +47,16 @@ export class PermissionService {
   buildUserPermissions(roles: BusinessRole[]): string[] {
     return this.getAllPermissionsForRoles(roles);
   }
+
+  getDefinedPermissions(): string[] {
+    return [...new Set(Object.values(PERMISSIONS_BY_ROLE).flat())].filter((permission) => permission !== '*');
+  }
+
+  getAllowedPermissionsForRoles(roles: BusinessRole[]): string[] {
+    const rolePermissions = this.getAllPermissionsForRoles(roles);
+    if (rolePermissions.includes('*')) return this.getDefinedPermissions();
+    return rolePermissions;
+  }
 }
 
 // ─── Permission definitions ───────────────────────────────────────────

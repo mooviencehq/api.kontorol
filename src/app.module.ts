@@ -11,6 +11,7 @@ import { TenantModule } from './tenant/tenant.module';
 import { BusinessModule } from './modules/business/business.module';
 import { ProductModule } from './modules/product/product.module';
 import { PosModule } from './modules/pos/pos.module';
+import { OfflinePosModule } from './modules/offline-pos/offline-pos.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
@@ -24,6 +25,7 @@ import { ReportsModule } from './modules/reports/reports.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { TeamModule } from './modules/team/team.module';
 import { PlatformAdminModule } from './modules/platform-admin/platform-admin.module';
+import { PlatformConfigModule } from './modules/platform-config/platform-config.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { PaymentModule } from './integrations/payment/payment.module';
 import { EmailModule } from './integrations/email/email.module';
@@ -33,11 +35,21 @@ import { RequestIdInterceptor } from './common/interceptors/request-id.intercept
 import { TransformInterceptor } from './common/guards/transform.interceptor';
 import { PermissionsGuard } from './core/permissions/permissions.guard';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
-import { JwtStrategy } from './auth/strategies/jwt.strategy';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { join } from 'path';
+import { getAccessTokenExpiryOptions, getJwtSecret } from './auth/jwt.config';
 import { CreateVerificationCodes1796195350338 } from './database/migrations/1796195350338-create-verification-codes';
+import { AddSecurityFields1796195400000 } from './database/migrations/1796195400000-add-security-fields';
+import { AddUserBranch1796195500000 } from './database/migrations/1796195500000-add-user-branch';
+import { AddBusinessOnboarding1796195600000 } from './database/migrations/1796195600000-add-business-onboarding';
+import { AddOnlineStoreFulfilment1796195700000 } from './database/migrations/1796195700000-add-online-store-fulfilment';
+import { AddMissedSaleSearchTracking1796195800000 } from './database/migrations/1796195800000-add-missed-sale-search-tracking';
+import { CreateOfflinePosSync1796195900000 } from './database/migrations/1796195900000-create-offline-pos-sync';
+import { CreateOrderStatusEmailOutbox1796196000000 } from './database/migrations/1796196000000-create-order-status-email-outbox';
+import { AddInventoryCustomerCashWorkflows1796196100000 } from './database/migrations/1796196100000-add-inventory-customer-cash-workflows';
+import { AddFinanceReportWorkflows1796196200000 } from './database/migrations/1796196200000-add-finance-report-workflows';
+import { AddTeamOutletPermissions1796196300000 } from './database/migrations/1796196300000-add-team-outlet-permissions';
 
 @Module({
   imports: [
@@ -60,7 +72,19 @@ import { CreateVerificationCodes1796195350338 } from './database/migrations/1796
         database: configService.get('DB_NAME', 'kontorol'),
         autoLoadEntities: true,
         synchronize: configService.get('NODE_ENV') !== 'production',
-        migrations: [CreateVerificationCodes1796195350338],
+        migrations: [
+          CreateVerificationCodes1796195350338,
+          AddSecurityFields1796195400000,
+          AddUserBranch1796195500000,
+          AddBusinessOnboarding1796195600000,
+          AddOnlineStoreFulfilment1796195700000,
+          AddMissedSaleSearchTracking1796195800000,
+          CreateOfflinePosSync1796195900000,
+          CreateOrderStatusEmailOutbox1796196000000,
+          AddInventoryCustomerCashWorkflows1796196100000,
+          AddFinanceReportWorkflows1796196200000,
+          AddTeamOutletPermissions1796196300000,
+        ],
         migrationsRun: configService.get('NODE_ENV') === 'production',
         logging: configService.get('NODE_ENV') === 'development',
         retryAttempts: 3,
@@ -74,10 +98,8 @@ import { CreateVerificationCodes1796195350338 } from './database/migrations/1796
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        secret: configService.get('JWT_SECRET', 'kontorol-dev-secret-change-in-production'),
-        signOptions: {
-          expiresIn: configService.get('JWT_ACCESS_EXPIRY', '15m'),
-        },
+        secret: getJwtSecret(configService),
+        signOptions: getAccessTokenExpiryOptions(configService),
       }),
     }),
 
@@ -92,6 +114,7 @@ import { CreateVerificationCodes1796195350338 } from './database/migrations/1796
     BusinessModule,
     ProductModule,
     PosModule,
+    OfflinePosModule,
     OrdersModule,
     CustomersModule,
     SuppliersModule,
@@ -105,6 +128,7 @@ import { CreateVerificationCodes1796195350338 } from './database/migrations/1796
     SettingsModule,
     TeamModule,
     PlatformAdminModule,
+    PlatformConfigModule,
     DashboardModule,
     PaymentModule,
     EmailModule,
@@ -114,7 +138,6 @@ import { CreateVerificationCodes1796195350338 } from './database/migrations/1796
   controllers: [AppController],
   providers: [
     AppService,
-    JwtStrategy,
     {
       provide: APP_FILTER,
       useClass: AllExceptionsFilter,

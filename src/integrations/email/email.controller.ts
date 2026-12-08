@@ -36,6 +36,7 @@ export class EmailController {
   @Get('provider')
   @ApiOperation({ summary: 'Get active email provider' })
   async provider() {
-    return { status: 'success', message: 'Active email provider', data: { provider: this.service.getProviderName() }, meta: { timestamp: new Date().toISOString() } };
+    const provider = await this.service.getProviderName();
+    return { status: 'success', message: 'Active email provider', data: { provider }, meta: { timestamp: new Date().toISOString() } };
   }
 }

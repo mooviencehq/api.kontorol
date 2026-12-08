@@ -1,6 +1,8 @@
 import { NestFactory, Reflector } from '@nestjs/core';
 import { ValidationPipe, ClassSerializerInterceptor } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
+import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { RequestIdInterceptor } from './common/interceptors/request-id.interceptor';
@@ -9,11 +11,25 @@ import { TenantContextInterceptor } from './common/interceptors/tenant-context.i
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     logger: ['error', 'warn', 'log', 'debug'],
+    rawBody: true,
   });
 
-  // Enable CORS
+  // Cookies carry the httpOnly refresh token, so they must be parsed.
+  app.use(cookieParser());
+
+  // Baseline security headers. CSP is disabled because Swagger UI loads
+  // inline scripts and styles from the docs page.
+  app.use(helmet({ contentSecurityPolicy: false, crossOriginResourcePolicy: false }));
+
+  // Enable CORS. A wildcard origin is invalid with credentials, so reflect the
+  // configured origins (or the request origin when none are configured).
+  const configuredOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
   app.enableCors({
-    origin: process.env.CORS_ORIGIN || '*',
+    origin: configuredOrigins.length > 0 ? configuredOrigins : true,
     credentials: true,
   });
 
@@ -58,7 +74,7 @@ All endpoints (except /auth/*) require a Bearer JWT token in the Authorization h
 
 ## Multi-Tenancy
 
-Every request is scoped to a tenant. The tenant context is extracted from the JWT token or the request body/query parameters.
+Business requests are scoped to the tenant in the authenticated JWT. Client-supplied tenant IDs in request bodies and query parameters are ignored.
 
 ## Unified Response Pattern
 

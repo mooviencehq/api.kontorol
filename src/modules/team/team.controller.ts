@@ -11,9 +11,18 @@ import { RequestIdInterceptor } from '../../common/interceptors/request-id.inter
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { TeamService } from './team.service';
-import { CreateTeamDto, UpdateTeamDto } from './team.dto';
+import { CreateTeamDto, UpdateOutletsDto, UpdatePermissionsDto, UpdateTeamDto } from './team.dto';
 
-interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
+interface AuthUser {
+  userId: string;
+  tenantId?: string;
+  branchId?: string;
+  activeBranchId?: string;
+  roles?: BusinessRole[];
+  permissions?: string[];
+  outletIds?: string[] | null;
+  outletRestricted?: boolean;
+}
 
 @ApiTags('Team & access')
 @ApiBearerAuth()
@@ -30,7 +39,7 @@ export class TeamController {
   @ApiCreatedResponse({ description: 'Created' })
   @HttpCode(HttpStatus.CREATED)
   async create(@Body(ValidationPipe) dto: CreateTeamDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.create(dto, user.tenantId, user.branchId);
+    const result = await this.service.create(dto, user.tenantId, user.activeBranchId || user.branchId, user);
     return { status: 'success', message: 'Team member created', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -40,7 +49,7 @@ export class TeamController {
   @ApiOperation({ summary: 'List team members' })
   @ApiOkResponse({ description: 'List' })
   async list(@Query(ValidationPipe) query: ListQueryDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.findAll(query, user.tenantId);
+    const result = await this.service.findAll(query, user.tenantId, user);
     return {
       status: 'success', message: 'Team members retrieved', data: result,
       meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
@@ -53,7 +62,7 @@ export class TeamController {
   @ApiOperation({ summary: 'Invite team member' })
   @HttpCode(HttpStatus.OK)
   async invite(@Body(ValidationPipe) dto: CreateTeamDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.invite(dto, user.tenantId, user.branchId, user.userId);
+    const result = await this.service.invite(dto, user.tenantId, user.activeBranchId || user.branchId, user.userId, user);
     return { status: 'success', message: 'Team member invited', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -64,7 +73,7 @@ export class TeamController {
   @ApiBody({ schema: { type: 'object', properties: { role: { type: 'string' }, roles: { type: 'array', items: { type: 'string' } } }, example: { role: 'cashier' } }, required: false })
   @HttpCode(HttpStatus.OK)
   async updateRole(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any, @CurrentUser() user: AuthUser) {
-    const result = await this.service.updateRole(id, dto, user.tenantId);
+    const result = await this.service.updateRole(id, dto, user.tenantId, user);
     return { status: 'success', message: 'Member role updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -75,7 +84,7 @@ export class TeamController {
   @ApiBody({ schema: { type: 'object', properties: { reason: { type: 'string' } }, example: { reason: 'Policy violation' } }, required: false })
   @HttpCode(HttpStatus.OK)
   async suspend(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any, @CurrentUser() user: AuthUser) {
-    const result = await this.service.suspend(id, user.tenantId);
+    const result = await this.service.suspend(id, user.tenantId, user);
     return { status: 'success', message: 'Member suspended', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -86,7 +95,7 @@ export class TeamController {
   @ApiBody({ schema: { type: 'object', properties: { reason: { type: 'string' } }, example: { reason: 'Reinstated' } }, required: false })
   @HttpCode(HttpStatus.OK)
   async reactivate(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any, @CurrentUser() user: AuthUser) {
-    const result = await this.service.reactivate(id, user.tenantId);
+    const result = await this.service.reactivate(id, user.tenantId, user);
     return { status: 'success', message: 'Member reactivated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -97,7 +106,7 @@ export class TeamController {
   @ApiOkResponse({ description: 'Found' })
   @ApiNotFoundResponse({ description: 'Not found' })
   async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
-    const result = await this.service.findOne(id, user.tenantId);
+    const result = await this.service.findOne(id, user.tenantId, user);
     return { status: 'success', message: 'Team member retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -107,7 +116,7 @@ export class TeamController {
   @ApiOperation({ summary: 'Update' })
   @ApiOkResponse({ description: 'Updated' })
   async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateTeamDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.update(id, dto, user.tenantId);
+    const result = await this.service.update(id, dto, user.tenantId, user);
     return { status: 'success', message: 'Team member updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -117,7 +126,51 @@ export class TeamController {
   @ApiOperation({ summary: 'Delete' })
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
-    await this.service.remove(id, user.tenantId);
+    await this.service.remove(id, user.tenantId, user);
     return { status: 'success', message: 'Team member deleted', meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get(':id/outlets')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('team.outlets', 'team.manage')
+  @ApiOperation({ summary: 'Get member outlet assignments' })
+  async getOutlets(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.getOutlets(id, user.tenantId, user);
+    return { status: 'success', message: 'Outlet assignments retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Put(':id/outlets')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @Permissions('team.outlets', 'team.manage')
+  @ApiOperation({ summary: 'Replace member outlet assignments' })
+  async updateOutlets(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) dto: UpdateOutletsDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.replaceOutlets(id, dto.branchIds, user.tenantId, user);
+    return { status: 'success', message: 'Outlet assignments updated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get(':id/permissions')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('team.permissions')
+  @ApiOperation({ summary: 'Get member permission overrides' })
+  async getPermissions(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.getPermissions(id, user.tenantId, user);
+    return { status: 'success', message: 'Permissions retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Put(':id/permissions')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('team.permissions')
+  @ApiOperation({ summary: 'Replace member permission overrides within role bounds' })
+  async updatePermissions(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) dto: UpdatePermissionsDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.replacePermissions(id, dto.permissions, user.tenantId, user);
+    return { status: 'success', message: 'Permission overrides updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 }

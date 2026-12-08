@@ -1,4 +1,5 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsBoolean, IsArray, IsInt } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsBoolean, IsArray, IsInt, IsEmail, Min, ValidateNested, IsIn } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class OnlineStoreConfigDto {
   @IsOptional()
@@ -17,6 +18,9 @@ export class OnlineStoreConfigDto {
   @IsOptional()
   @IsString()
   status?: string;
+  @IsOptional()
+  @IsUUID()
+  fulfilmentBranchId?: string;
 }
 
 export class PublishProductDto {
@@ -60,4 +64,49 @@ export class OnlineProductsQueryDto {
   @IsOptional()
   @IsBoolean()
   visibleOnly?: boolean;
+  @IsOptional()
+  @IsString()
+  search?: string;
+}
+
+export class PublicStoreOrderItemDto {
+  @IsUUID()
+  productId: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  quantity: number;
+}
+
+export class PublicStoreOrderDto {
+  @IsString()
+  customerName: string;
+
+  @IsEmail()
+  customerEmail: string;
+
+  @IsString()
+  customerPhone: string;
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PublicStoreOrderItemDto)
+  items: PublicStoreOrderItemDto[];
+
+  @IsOptional()
+  @IsIn(['pickup', 'delivery'])
+  deliveryMode?: 'pickup' | 'delivery';
+
+  @IsOptional()
+  @IsString()
+  deliveryZone?: string;
+
+  @IsOptional()
+  @IsString()
+  deliveryAddress?: string;
+
+  @IsOptional()
+  @IsString()
+  paymentMethod?: string;
 }
