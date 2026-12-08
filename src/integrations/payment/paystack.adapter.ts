@@ -1,21 +1,23 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { PlatformConfigService } from '../../modules/platform-config/platform-config.service';
 import { PaymentAdapter, PaymentInitializeResult, PaymentVerifyResult } from './payment-adapter.interface';
 import * as crypto from 'crypto';
 
 @Injectable()
 export class PaystackAdapter implements PaymentAdapter {
   readonly name = 'paystack';
-  private readonly secretKey: string;
   private readonly baseUrl = 'https://api.paystack.co';
 
-  constructor(private config: ConfigService) {
-    this.secretKey = this.config.get<string>('PAYSTACK_SECRET_KEY', '');
+  constructor(private config: ConfigService, private platformConfig: PlatformConfigService) {}
+
+  private async secretKey() {
+    return (await this.platformConfig.get('PAYSTACK_SECRET_KEY')) || this.config.get<string>('PAYSTACK_SECRET_KEY', '');
   }
 
-  private headers() {
+  private async headers() {
     return {
-      Authorization: `Bearer ${this.secretKey}`,
+      Authorization: `Bearer ${await this.secretKey()}`,
       'Content-Type': 'application/json',
     };
   }
@@ -29,7 +31,7 @@ export class PaystackAdapter implements PaymentAdapter {
   }): Promise<PaymentInitializeResult> {
     const res = await fetch(`${this.baseUrl}/transaction/initialize`, {
       method: 'POST',
-      headers: this.headers(),
+      headers: await this.headers(),
       body: JSON.stringify({
         email: params.email,
         amount: Math.round(params.amount * 100), // kobo
@@ -51,7 +53,7 @@ export class PaystackAdapter implements PaymentAdapter {
   async verifyTransaction(reference: string): Promise<PaymentVerifyResult> {
     const res = await fetch(`${this.baseUrl}/transaction/verify/${encodeURIComponent(reference)}`, {
       method: 'GET',
-      headers: this.headers(),
+      headers: await this.headers(),
     });
     const json: any = await res.json();
     if (!json.status) throw new Error(json.message || 'Paystack verify failed');
@@ -66,8 +68,9 @@ export class PaystackAdapter implements PaymentAdapter {
     };
   }
 
-  verifyWebhookSignature(payload: string, signature: string): boolean {
-    const hash = crypto.createHmac('sha512', this.secretKey).update(payload).digest('hex');
+  async verifyWebhookSignature(payload: string, signature: string): Promise<boolean> {
+    const key = await this.secretKey();
+    const hash = crypto.createHmac('sha512', key).update(payload).digest('hex');
     return hash === signature;
   }
 }

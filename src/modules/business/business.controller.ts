@@ -1,3 +1,5 @@
+import { ChangePlanDto } from './dto/plan.dto';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
   Controller,
   Get,
@@ -94,6 +96,21 @@ export class BusinessController {
     };
   }
 
+  @Get('plan')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.PLATFORM_ADMIN, BusinessRole.BILLING_ADMIN)
+  @Permissions('tenant.subscription')
+  @ApiOperation({ summary: 'Current plan, usage against its limits, and the plan catalogue' })
+  @ApiOkResponse({ description: 'Plan overview' })
+  async plan(@CurrentUser() user: any) {
+    const data = await this.businessService.getPlanOverview(user.tenantId);
+    return {
+      status: 'success' as const,
+      message: 'Plan retrieved',
+      data,
+      meta: { timestamp: new Date().toISOString() },
+    };
+  }
+
   @Get(':id')
   @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BUSINESS_OWNER)
   @Permissions('tenant.view', 'dashboard.view')
@@ -121,6 +138,21 @@ export class BusinessController {
       status: 'success' as const,
       message: 'Business retrieved',
       data: result,
+    };
+  }
+
+  @Patch('plan')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.PLATFORM_ADMIN, BusinessRole.BILLING_ADMIN)
+  @Permissions('tenant.subscription')
+  @ApiOperation({ summary: 'Change the subscription plan for the current business' })
+  @ApiOkResponse({ description: 'Plan changed' })
+  async changePlan(@Body(ValidationPipe) dto: ChangePlanDto, @CurrentUser() user: any) {
+    const data = await this.businessService.changePlan(user.tenantId, dto.plan);
+    return {
+      status: 'success' as const,
+      message: `Your business is now on the ${dto.plan} plan`,
+      data,
+      meta: { timestamp: new Date().toISOString() },
     };
   }
 

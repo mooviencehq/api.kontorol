@@ -1,12 +1,14 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
-import { Repository } from 'typeorm';
+import { Repository, Not } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
+import { ConfigService } from '@nestjs/config';
 import { JwtPayload } from './interfaces/jwt-payload.interface';
 import { User, RefreshToken } from './entities/user.entity';
+import { getAccessTokenExpiry, getAccessTokenExpiryOptions, expiryToSeconds } from './jwt.config';
 
 export interface TokenPair {
   accessToken: string;
@@ -14,7 +16,60 @@ export interface TokenPair {
   expiresIn: number;
 }
 
+export interface UserSession {
+  id: string;
+  browser: string;
+  os: string;
+  deviceType: 'desktop' | 'mobile' | 'tablet';
+  label: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: Date;
+  expiresAt: Date;
+  expired: boolean;
+  current: boolean;
+}
+
 const REFRESH_TOKEN_EXPIRY_DAYS = 7;
+
+/** Minimal user-agent description so the UI can show a readable device name. */
+export function describeUserAgent(userAgent?: string | null): {
+  browser: string;
+  os: string;
+  deviceType: 'desktop' | 'mobile' | 'tablet';
+  label: string;
+} {
+  const value = userAgent || '';
+  const browser = /Edg\//.test(value)
+    ? 'Edge'
+    : /OPR\//.test(value)
+      ? 'Opera'
+      : /Chrome\/\d/.test(value)
+        ? 'Chrome'
+        : /Firefox\//.test(value)
+          ? 'Firefox'
+          : /Safari\//.test(value)
+            ? 'Safari'
+            : 'Unknown browser';
+  const os = /Windows NT/.test(value)
+    ? 'Windows'
+    : /Mac OS X/.test(value)
+      ? 'macOS'
+      : /Android/.test(value)
+        ? 'Android'
+        : /(iPhone|iPad|iPod)/.test(value)
+          ? 'iOS'
+          : /Linux/.test(value)
+            ? 'Linux'
+            : 'Unknown OS';
+  const deviceType: 'desktop' | 'mobile' | 'tablet' = /(iPhone|Android.*Mobile)/.test(value)
+    ? 'mobile'
+    : /(iPad|Tablet)/.test(value)
+      ? 'tablet'
+      : 'desktop';
+
+  return { browser, os, deviceType, label: `${browser} on ${os}` };
+}
 
 @Injectable()
 export class TokensService {
@@ -24,7 +79,12 @@ export class TokensService {
     private refreshTokenRepo: Repository<RefreshToken>,
     @InjectRepository(User)
     private userRepo: Repository<User>,
+    private configService: ConfigService,
   ) {}
+
+  private get accessTokenExpiry(): string {
+    return getAccessTokenExpiry(this.configService);
+  }
 
   /**
    * Generate an access token and persist a refresh token for the user.
@@ -51,7 +111,11 @@ export class TokensService {
       }),
     );
 
-    return { accessToken, refreshToken, expiresIn: 900 };
+    return {
+      accessToken,
+      refreshToken,
+      expiresIn: expiryToSeconds(this.accessTokenExpiry),
+    };
   }
 
   signAccessToken(user: User): string {
@@ -65,10 +129,11 @@ export class TokensService {
       tenantId: user.tenantId,
       tenantSlug: user.tenant?.slug,
       businessName: user.tenant?.name,
+      branchId: user.branchId,
       mfaEnabled: user.mfaEnabled,
     };
 
-    return this.jwtService.sign(payload, { expiresIn: '15m' });
+    return this.jwtService.sign(payload, getAccessTokenExpiryOptions(this.configService));
   }
 
   /**
@@ -105,6 +170,45 @@ export class TokensService {
   async revokeUserTokens(userId: string): Promise<number> {
     const result = await this.refreshTokenRepo.delete({ userId });
     return result.affected || 0;
+  }
+
+  /** Revoke every session except the one identified by keepRawToken. */
+  async revokeOtherSessions(userId: string, keepRawToken?: string): Promise<number> {
+    if (!keepRawToken) return this.revokeUserTokens(userId);
+    const result = await this.refreshTokenRepo.delete({
+      userId,
+      token: Not(this.fingerprint(keepRawToken)),
+    });
+    return result.affected || 0;
+  }
+
+  /** Active (and recently expired) sessions for a user, newest first. */
+  async listSessions(userId: string, currentRawToken?: string): Promise<UserSession[]> {
+    const records = await this.refreshTokenRepo.find({
+      where: { userId },
+      order: { createdAt: 'DESC' },
+    });
+
+    const currentFingerprint = currentRawToken ? this.fingerprint(currentRawToken) : null;
+
+    return records.map((record) => {
+      const descriptor = describeUserAgent(record.userAgent);
+      return {
+        id: record.id,
+        ...descriptor,
+        ipAddress: record.ipAddress || null,
+        userAgent: record.userAgent || null,
+        createdAt: record.createdAt,
+        expiresAt: record.expiresAt,
+        expired: record.expiresAt < new Date(),
+        current: currentFingerprint !== null && record.token === currentFingerprint,
+      };
+    });
+  }
+
+  async revokeSession(userId: string, sessionId: string): Promise<boolean> {
+    const result = await this.refreshTokenRepo.delete({ id: sessionId, userId });
+    return (result.affected || 0) > 0;
   }
 
   /**

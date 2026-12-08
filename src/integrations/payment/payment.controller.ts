@@ -49,13 +49,15 @@ export class PaymentController {
   @HttpCode(HttpStatus.OK)
   async webhook(@Body() body: any, @Headers('x-paystack-signature') signature?: string) {
     const raw = JSON.stringify(body);
-    const valid = this.service.verifyWebhookSignature(raw, signature || '');
-    return { status: 'success', message: 'Webhook received', data: { valid, provider: this.service.getProviderName() }, meta: { timestamp: new Date().toISOString() } };
+    const valid = await this.service.verifyWebhookSignature(raw, signature || '');
+    const provider = await this.service.getProviderName();
+    return { status: 'success', message: 'Webhook received', data: { valid, provider }, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get('provider')
   @ApiOperation({ summary: 'Get active payment provider' })
   async provider() {
-    return { status: 'success', message: 'Active payment provider', data: { provider: this.service.getProviderName() }, meta: { timestamp: new Date().toISOString() } };
+    const provider = await this.service.getProviderName();
+    return { status: 'success', message: 'Active payment provider', data: { provider }, meta: { timestamp: new Date().toISOString() } };
   }
 }

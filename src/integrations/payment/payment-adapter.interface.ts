@@ -26,5 +26,5 @@ export interface PaymentAdapter {
 
   verifyTransaction(reference: string): Promise<PaymentVerifyResult>;
 
-  verifyWebhookSignature(payload: string, signature: string): boolean;
+  verifyWebhookSignature(payload: string, signature: string): boolean | Promise<boolean>;
 }

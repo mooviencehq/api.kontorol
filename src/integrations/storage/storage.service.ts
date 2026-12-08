@@ -1,35 +1,33 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { PlatformConfigService } from '../../modules/platform-config/platform-config.service';
 import { CloudinaryAdapter } from './cloudinary.adapter';
 import { CloudflareAdapter } from './cloudflare.adapter';
 import { StorageAdapter } from './storage-adapter.interface';
 
 @Injectable()
 export class StorageService {
-  private adapter: StorageAdapter;
-
   constructor(
     private config: ConfigService,
+    private platformConfig: PlatformConfigService,
     private cloudinary: CloudinaryAdapter,
     private cloudflare: CloudflareAdapter,
-  ) {
-    const provider = (this.config.get<string>('STORAGE_PROVIDER') || 'cloudinary').toLowerCase();
-    this.adapter = provider === 'cloudflare' ? this.cloudflare : this.cloudinary;
+  ) {}
+
+  async getAdapter(): Promise<StorageAdapter> {
+    const provider = (await this.platformConfig.get('STORAGE_PROVIDER')) || this.config.get<string>('STORAGE_PROVIDER') || 'cloudinary';
+    return provider.toLowerCase() === 'cloudflare' ? this.cloudflare : this.cloudinary;
   }
 
-  getAdapter(): StorageAdapter {
-    return this.adapter;
-  }
-
-  getProviderName(): string {
-    return this.adapter.name;
+  async getProviderName(): Promise<string> {
+    return (await this.getAdapter()).name;
   }
 
   async upload(params: any) {
-    return this.adapter.upload(params);
+    return (await this.getAdapter()).upload(params);
   }
 
   async delete(publicId: string) {
-    return this.adapter.delete(publicId);
+    return (await this.getAdapter()).delete(publicId);
   }
 }

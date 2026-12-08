@@ -4,6 +4,8 @@ import { Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { User } from '../../auth/entities/user.entity';
+import { Tenant } from '../../tenant/entities/tenant.entity';
+import { getPlanDefinition } from '../../core/plans/plans';
 import { EmailService } from '../../integrations/email/email.service';
 import { buildInviteEmail } from '../../integrations/email/email-template';
 import { PermissionService } from '../../core/permissions/permission.service';
@@ -16,6 +18,7 @@ import {
 export class TeamService {
   constructor(
     @InjectRepository(User) private userRepo: Repository<User>,
+    @InjectRepository(Tenant) private tenantRepo: Repository<Tenant>,
     private emailService: EmailService,
     private permissionService: PermissionService,
   ) {}
@@ -67,6 +70,18 @@ export class TeamService {
 
     const existing = await this.userRepo.findOne({ where: { email } });
     if (existing) throw new ConflictException('A user with this email already exists');
+
+    const tenant = await this.tenantRepo.findOne({ where: { id: tid } });
+    if (!tenant) throw new NotFoundException('Business not found');
+    const plan = getPlanDefinition(tenant.plan);
+    if (plan.limits.users !== null) {
+      const memberCount = await this.userRepo.count({ where: { tenantId: tid } as any });
+      if (memberCount >= plan.limits.users) {
+        throw new BadRequestException(
+          `The ${plan.name} plan allows ${plan.limits.users} team members. Upgrade your plan to invite more.`,
+        );
+      }
+    }
 
     const role = (dto.role as BusinessRole) || BusinessRole.CASHIER;
     if (!Object.values(BusinessRole).includes(role)) {

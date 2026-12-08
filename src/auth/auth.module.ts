@@ -15,6 +15,7 @@ import { TokensService } from './tokens.service';
 import { PermissionService } from '../core/permissions/permission.service';
 import { EmailModule } from '../integrations/email/email.module';
 import { PlatformAdminSeedService } from './auth.seed';
+import { getAccessTokenExpiryOptions, getJwtSecret } from './jwt.config';
 
 @Module({
   imports: [
@@ -25,10 +26,8 @@ import { PlatformAdminSeedService } from './auth.seed';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        secret: configService.get('JWT_SECRET', 'kontorol-secret-change-me'),
-        signOptions: {
-          expiresIn: configService.get('JWT_ACCESS_EXPIRY', '15m'),
-        },
+        secret: getJwtSecret(configService),
+        signOptions: getAccessTokenExpiryOptions(configService),
       }),
     }),
   ],
