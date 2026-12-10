@@ -89,7 +89,10 @@ import { AddTeamOutletPermissions1796196300000 } from './database/migrations/179
         logging: configService.get('NODE_ENV') === 'development',
         retryAttempts: 3,
         retryDelay: 1000,
-        connectTimeoutMS: 5000,
+        // The hosted Postgres proxy can take a few seconds to complete the TLS
+        // handshake. 5s left no headroom and surfaced as
+        // "Connection terminated due to connection timeout" on writes.
+        connectTimeoutMS: Number(configService.get('DB_CONNECT_TIMEOUT_MS', 30000)),
       }),
     }),
 

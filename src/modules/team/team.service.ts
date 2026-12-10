@@ -146,7 +146,10 @@ export class TeamService {
       roles: [role],
       permissions: this.permissionService.getAllPermissionsForRoles([role]),
       permissionOverrides: null,
-      emailVerified: false,
+      // The invite (with the temporary password) is delivered to this address,
+      // so mailbox ownership is already established. Login no longer sends an
+      // OTP, so leaving this false would lock invited members out.
+      emailVerified: true,
       mfaEnabled: false,
       suspended: false,
       tenantId: tid,

@@ -100,8 +100,18 @@ export class BusinessService {
       const tenant = await tenants.findOne({ where: { id: tenantId } });
       if (!tenant) throw new NotFoundException("Business not found");
 
-      const profile = await profiles.findOne({ where: { tenantId } });
-      if (!profile) throw new NotFoundException("Business profile not found");
+      // Older tenants predate profile-row creation, so their first save must
+      // create the profile instead of failing with a 404.
+      let profile = await profiles.findOne({ where: { tenantId } });
+      if (!profile) {
+        profile = profiles.create({
+          tenantId,
+          name: tenant.name,
+          email: tenant.email,
+          createdBy: userId,
+          updatedBy: userId,
+        });
+      }
 
       Object.assign(tenant, {
         name: data.businessName.trim(),

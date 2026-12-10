@@ -21,12 +21,12 @@ import { Request, Response } from 'express';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { AuthService, AuthIdentity } from './auth.service';
+import { TokenPair } from './tokens.service';
 import { RequestIdInterceptor } from '../common/interceptors/request-id.interceptor';
 import { AllExceptionsFilter } from '../common/filters/all-exceptions.filter';
 import { ValidationPipe } from '@nestjs/common';
 import { Public } from '../common/decorators/public.decorator';
 import { RateLimitGuard } from '../common/guards/rate-limit.guard';
-import { BusinessRole } from '../core/roles/roles.enum';
 import {
   RegisterDto,
   LoginDto,
@@ -47,6 +47,9 @@ const REFRESH_COOKIE = 'refresh_token';
 // password changes can identify the current session — while business endpoints
 // never receive the cookie.
 const REFRESH_COOKIE_PATH = '/api/v1/auth';
+// Older builds issued the refresh cookie at the site root. Browsers can keep
+// both variants, so they are read/cleared explicitly too.
+const LEGACY_REFRESH_COOKIE_PATH = '/';
 const REFRESH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
 function refreshCookieSameSite(): 'lax' | 'strict' | 'none' {
@@ -92,7 +95,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get current authenticated user' })
   async me(@Req() req: Request) {
-    const identity = req.user as unknown as AuthIdentity;
+    // Re-read the identity so computed fields (business profile completeness,
+    // onboarding state) are always fresh after a reload or silent refresh.
+    const identity = await this.authService.getIdentityById((req.user as any).userId);
+    if (!identity) throw new UnauthorizedException('User no longer exists');
     return {
       status: 'success' as const,
       message: 'Current user retrieved',
@@ -124,41 +130,25 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Login with email and password' })
   @ApiBody({ type: LoginDto })
-  @ApiOkResponse({ description: 'Login successful, returns access token; OTP or MFA may be required' })
+  @ApiOkResponse({ description: 'Login successful, returns access token; MFA may be required' })
   @ApiUnauthorizedResponse({ description: 'Invalid credentials' })
   async login(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const identity = req.user as unknown as AuthIdentity;
 
-    const seededAdminEmail = (process.env.SEED_ADMIN_EMAIL || 'admin@kontorol.com')
-      .toLowerCase()
-      .trim();
-    const isSeededAdmin = identity.email?.toLowerCase?.().trim() === seededAdminEmail;
-    const isPlatformAdmin =
-      Array.isArray(identity.roles) && identity.roles.includes(BusinessRole.PLATFORM_ADMIN);
-    const isNonProduction = process.env.NODE_ENV !== 'production';
-
-    // The seeded bootstrap admin (and platform admins in non-production) log in
-    // directly without an email OTP, since the bootstrap address may not be a
-    // monitored mailbox and dev OTP retrieval is impractical.
-    if (isSeededAdmin || (isNonProduction && isPlatformAdmin)) {
-      if (identity.mfaEnabled) {
-        return this.mfaChallengeResponse(identity, 'Enter your authenticator code to continue', req);
-      }
-      return this.completeLogin(identity, req, res, 'Login successful');
+    // Sign-in is password-only. Email OTPs are reserved for registration
+    // (proving ownership of the mailbox) and password resets; asking for one on
+    // every login doubled the friction without adding a second factor.
+    if (!identity.emailVerified) {
+      throw new UnauthorizedException(
+        'Please verify your email address before signing in. Check your inbox for the verification code.',
+      );
     }
 
-    // Issue an email OTP for this login attempt.
-    await this.authService.issueLoginOtp(identity.email);
+    if (identity.mfaEnabled) {
+      return this.mfaChallengeResponse(identity, 'Enter your authenticator code to continue', req);
+    }
 
-    return {
-      status: 'success' as const,
-      message: 'Verification code sent to your email',
-      data: {
-        requiresOtp: true,
-        email: identity.email,
-      },
-      meta: { requestId: (req as any).requestId, timestamp: new Date().toISOString() },
-    };
+    return this.completeLogin(identity, req, res, 'Login successful');
   }
 
   // ─── Verify Login OTP ─────────────────────────────────────────────────
@@ -228,17 +218,24 @@ export class AuthController {
   @ApiOkResponse({ description: 'New access token issued' })
   @ApiUnauthorizedResponse({ description: 'Invalid or expired refresh token' })
   async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const refreshToken = req.cookies?.[REFRESH_COOKIE] || (req.body as any)?.refreshToken;
+    // A browser may hold more than one cookie with this name (e.g. a legacy
+    // root-path cookie from an older build). Try each value so whichever one
+    // belongs to a live session wins, instead of trusting a single stale value.
+    const candidates = this.refreshTokenCandidates(req);
 
-    if (!refreshToken) {
-      res.clearCookie(REFRESH_COOKIE, { path: REFRESH_COOKIE_PATH });
+    if (candidates.length === 0) {
+      this.clearRefreshCookies(res);
       throw new UnauthorizedException('No active session');
     }
 
-    const result = await this.authService.refreshTokens(refreshToken);
+    let result: TokenPair | null = null;
+    for (const token of candidates) {
+      result = await this.authService.refreshTokens(token);
+      if (result) break;
+    }
 
     if (!result) {
-      res.clearCookie(REFRESH_COOKIE, { path: REFRESH_COOKIE_PATH });
+      this.clearRefreshCookies(res);
       throw new UnauthorizedException('Invalid or expired session');
     }
 
@@ -264,13 +261,11 @@ export class AuthController {
   @ApiBody({ type: RefreshTokenDto, required: false })
   @ApiOkResponse({ description: 'Logged out successfully' })
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const refreshToken = req.cookies?.[REFRESH_COOKIE] || (req.body as any)?.refreshToken;
-
-    if (refreshToken) {
+    for (const refreshToken of this.refreshTokenCandidates(req)) {
       await this.authService.revokeRefreshToken(refreshToken);
     }
 
-    res.clearCookie(REFRESH_COOKIE, { path: REFRESH_COOKIE_PATH });
+    this.clearRefreshCookies(res);
 
     return {
       status: 'success' as const,
@@ -526,6 +521,7 @@ export class AuthController {
       tenantSlug: identity.tenantSlug,
       businessName: identity.businessName,
       onboardingCompleted: identity.onboardingCompleted,
+      businessProfileComplete: identity.businessProfileComplete,
       branchId: (identity as any).branchId,
       mfaEnabled: identity.mfaEnabled,
       mustChangePassword: identity.mustChangePassword,
@@ -580,5 +576,39 @@ export class AuthController {
       maxAge: REFRESH_COOKIE_MAX_AGE,
       path: REFRESH_COOKIE_PATH,
     });
+    // Drop any legacy root-path variant so it cannot shadow this session.
+    res.clearCookie(REFRESH_COOKIE, { path: LEGACY_REFRESH_COOKIE_PATH });
+  }
+
+  /** Every refresh token presented with this request, most specific first. */
+  private refreshTokenCandidates(req: Request): string[] {
+    const values: string[] = [];
+    const header = req.headers?.cookie || '';
+    const prefix = `${REFRESH_COOKIE}=`;
+
+    for (const part of header.split(';')) {
+      const trimmed = part.trim();
+      if (!trimmed.startsWith(prefix)) continue;
+      const raw = trimmed.slice(prefix.length);
+      try {
+        values.push(decodeURIComponent(raw));
+      } catch {
+        values.push(raw);
+      }
+    }
+
+    const bodyToken = (req.body as any)?.refreshToken;
+    if (typeof bodyToken === 'string' && bodyToken) values.push(bodyToken);
+
+    const parsed = req.cookies?.[REFRESH_COOKIE];
+    if (typeof parsed === 'string' && parsed) values.push(parsed);
+
+    return Array.from(new Set(values.filter(Boolean)));
+  }
+
+  /** Expire every path the refresh cookie may have been issued on. */
+  private clearRefreshCookies(res: Response) {
+    res.clearCookie(REFRESH_COOKIE, { path: REFRESH_COOKIE_PATH });
+    res.clearCookie(REFRESH_COOKIE, { path: LEGACY_REFRESH_COOKIE_PATH });
   }
 }

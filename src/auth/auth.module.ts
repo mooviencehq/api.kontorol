@@ -17,10 +17,11 @@ import { EmailModule } from '../integrations/email/email.module';
 import { PlatformAdminSeedService } from './auth.seed';
 import { getAccessTokenExpiryOptions, getJwtSecret } from './jwt.config';
 import { UserOutletAssignment } from '../modules/team/user-outlet-assignment.entity';
+import { BusinessProfile } from '../modules/business/entities/business-profile.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, RefreshToken, VerificationCode, Tenant, Branch, UserOutletAssignment]),
+    TypeOrmModule.forFeature([User, RefreshToken, VerificationCode, Tenant, Branch, UserOutletAssignment, BusinessProfile]),
     PassportModule,
     EmailModule,
     JwtModule.registerAsync({
