@@ -1,0 +1,3 @@
+const { Client } = require('pg');
+const c = new Client({ host: process.env.DB_HOST || 'caboose.proxy.rlwy.net', port: parseInt(process.env.DB_PORT || '57596'), database: process.env.DB_NAME || 'railway', user: process.env.DB_USER || 'postgres', password: process.env.DB_PASSWORD || 'EJKMZaphkgugTvKIQnWmFrTrkwvDhQvW', ssl: { rejectUnauthorized: false } });
+c.connect().then(() => c.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename ILIKE '%verif%' OR tablename ILIKE '%code%' ORDER BY tablename")).then(r => { console.log(JSON.stringify(r.rows, null, 2)); process.exit(0); }).catch(e => { console.error(e.message); process.exit(1); });
