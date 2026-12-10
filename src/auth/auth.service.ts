@@ -37,7 +37,10 @@ export interface AuthIdentity {
   tenantSlug?: string;
   businessName?: string;
   onboardingCompleted?: boolean;
+  /** True once the owner has supplied the business details the workspace needs. */
+  businessProfileComplete: boolean;
   branchId?: string;
+  emailVerified: boolean;
   mfaEnabled: boolean;
   mustChangePassword: boolean;
 }
@@ -53,6 +56,8 @@ export class AuthService {
     private verificationRepo: Repository<VerificationCode>,
     @InjectRepository(Tenant)
     private tenantRepo: Repository<Tenant>,
+    @InjectRepository(BusinessProfile)
+    private profileRepo: Repository<BusinessProfile>,
     private tokensService: TokensService,
     private emailService: EmailService,
     private configService: ConfigService,
@@ -544,7 +549,7 @@ export class AuthService {
 
   // ─── Helpers ──────────────────────────────────────────────────────────
 
-  private toIdentity(user: User): AuthIdentity {
+  private async toIdentity(user: User): Promise<AuthIdentity> {
     return {
       userId: user.id,
       email: user.email,
@@ -556,10 +561,26 @@ export class AuthService {
       tenantSlug: user.tenant?.slug,
       businessName: user.tenant?.name,
       onboardingCompleted: user.tenant?.onboardingCompleted ?? true,
+      businessProfileComplete: await this.isBusinessProfileComplete(user),
       branchId: user.branchId,
+      emailVerified: Boolean(user.emailVerified),
       mfaEnabled: user.mfaEnabled,
       mustChangePassword: Boolean(user.mustChangePassword),
     };
+  }
+
+  /**
+   * A workspace is only ready once onboarding was submitted and the business
+   * has the contact details customers see. This is what sends owners to the
+   * business profile before the dashboard after signing in or verifying email.
+   */
+  private async isBusinessProfileComplete(user: User): Promise<boolean> {
+    const tenant = user.tenant;
+    if (!tenant) return false;
+    if (!tenant.onboardingCompleted) return false;
+    if (!tenant.phone?.trim()) return false;
+    const profile = await this.profileRepo.findOne({ where: { tenantId: tenant.id } });
+    return Boolean(profile?.address?.trim());
   }
 
   private async issueOtp(email: string, purpose: 'password_reset' | 'email_verification' | 'login') {

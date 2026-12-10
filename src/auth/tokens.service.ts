@@ -156,16 +156,40 @@ export class TokensService {
     const matches = await bcrypt.compare(refreshToken, record.hashedToken);
     if (!matches) return null;
 
-    await this.refreshTokenRepo.delete(record.id);
+    if (record.expiresAt < new Date()) {
+      await this.refreshTokenRepo.delete(record.id);
+      return null;
+    }
+    if (!record.user || record.user.suspended) {
+      await this.refreshTokenRepo.delete(record.id);
+      return null;
+    }
 
-    if (record.expiresAt < new Date()) return null;
-    if (!record.user || record.user.suspended) return null;
-
-    return this.generateTokens(record.user, {
+    // Issue the replacement before retiring the old token. If saving the new
+    // session fails (e.g. a transient database drop), the caller still holds a
+    // valid refresh token and can retry instead of being logged out.
+    const pair = await this.generateTokens(record.user, {
       deviceId: record.deviceId,
       ipAddress: record.ipAddress,
       userAgent: record.userAgent,
     });
+
+    // Keep the presented token usable for a short grace window instead of
+    // deleting it immediately. Two tabs opened on the same cookie both refresh
+    // on load; without this the slower one arrives after the rotation, gets a
+    // 401, and its response clears the shared cookie for both tabs. The record
+    // is pruned once the window closes.
+    await this.refreshTokenRepo.update(record.id, {
+      expiresAt: new Date(Date.now() + this.rotationGraceMs),
+    });
+
+    return pair;
+  }
+
+  /** How long a rotated refresh token may still be reused (default 30s). */
+  private get rotationGraceMs(): number {
+    const seconds = Number(this.configService.get('REFRESH_REUSE_GRACE_SECONDS', 30));
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000;
   }
 
   async revokeRefreshToken(refreshToken: string): Promise<boolean> {

@@ -324,7 +324,7 @@ export class OnlineStoreService {
     if (paymentMethod === 'cod') return order;
 
     const frontendUrl = this.appConfig.get<string>('FRONTEND_URL') ||
-      (this.appConfig.get('NODE_ENV') === 'production' ? '' : 'http://localhost:3000');
+      (this.appConfig.get('NODE_ENV') === 'production' ? '' : '');
     if (!frontendUrl) {
       throw new ServiceUnavailableException({
         message: 'The order was saved but the payment return URL is not configured',
