@@ -78,6 +78,7 @@ export class UpdateProductCommand {
     public readonly costPrice?: number,
     public readonly sellingPrice?: number,
     public readonly markup?: number,
+    public readonly stockQty?: number,
     public readonly reorderPoint?: number,
     public readonly minStockQty?: number,
     public readonly maxStockQty?: number,

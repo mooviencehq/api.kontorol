@@ -137,6 +137,46 @@ export class PlatformAdminController {
     return { status: 'success', message: 'Platform analytics retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
+  @Get('categories')
+  @Roles(...PLATFORM_ROLES)
+  @Permissions('tenant.view', 'support.view')
+  @ApiOperation({ summary: 'List product categories across tenants' })
+  @HttpCode(HttpStatus.OK)
+  async listCategories(@Query(ValidationPipe) query: ListQueryDto) {
+    const result = await this.service.listCategories(query || {});
+    return { status: 'success', message: 'Categories retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('categories')
+  @Roles(BusinessRole.PLATFORM_ADMIN)
+  @Permissions('support.manage')
+  @ApiOperation({ summary: 'Create a product category' })
+  @HttpCode(HttpStatus.CREATED)
+  async createCategory(@Body(ValidationPipe) dto: any) {
+    const result = await this.service.createCategory(dto);
+    return { status: 'success', message: 'Category created', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Put('categories/:id')
+  @Roles(BusinessRole.PLATFORM_ADMIN)
+  @Permissions('support.manage')
+  @ApiOperation({ summary: 'Update a product category' })
+  @HttpCode(HttpStatus.OK)
+  async updateCategory(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any) {
+    const result = await this.service.updateCategory(id, dto);
+    return { status: 'success', message: 'Category updated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Delete('categories/:id')
+  @Roles(BusinessRole.PLATFORM_ADMIN)
+  @Permissions('support.manage')
+  @ApiOperation({ summary: 'Delete a product category' })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteCategory(@Param('id', ParseUUIDPipe) id: string) {
+    await this.service.deleteCategory(id);
+    return { status: 'success', message: 'Category deleted', meta: { timestamp: new Date().toISOString() } };
+  }
+
   @Get(':id')
   @Roles(...PLATFORM_ROLES)
   @Permissions('support.view')

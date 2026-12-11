@@ -38,10 +38,21 @@ export class OnlineStoreService {
         storeName: 'Online Store',
         currency: 'NGN',
         deliveryZones: [],
-        paymentMethods: ['card', 'transfer', 'cod'],
+        paymentMethods: ['paystack'],
         status: 'active',
       });
       config = await this.configRepo.save(config);
+    }
+
+    const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
+    if (tenant) {
+      let branding: any = {};
+      try { branding = typeof tenant.branding === 'string' ? JSON.parse(tenant.branding) : tenant.branding || {}; } catch { branding = {}; }
+      if (!config.themeColor) config.themeColor = branding?.primaryColor || '#7042c2';
+      if (!config.logoUrl) config.logoUrl = tenant.logoUrl || undefined;
+      if (!config.storeName || config.storeName === 'Online Store') {
+        if (tenant.name) config.storeName = tenant.name;
+      }
     }
     return config;
   }
@@ -55,7 +66,9 @@ export class OnlineStoreService {
       });
       if (!branch) throw new BadRequestException('Fulfilment outlet must be an active outlet in this business');
     }
-    Object.assign(config, dto);
+    for (const [key, value] of Object.entries(dto)) {
+      if (value !== undefined) (config as any)[key] = value;
+    }
     return this.configRepo.save(config);
   }
 
@@ -292,12 +305,18 @@ export class OnlineStoreService {
     if (deliveryMode === 'delivery' && (!deliveryZone || !dto.deliveryAddress)) {
       throw new BadRequestException('Choose a valid delivery zone and provide a delivery address');
     }
-    const paymentMethod = dto.paymentMethod || 'transfer';
+    const paymentMethod = dto.paymentMethod || 'paystack';
     if (!(config.paymentMethods || []).includes(paymentMethod)) {
       throw new BadRequestException('The selected payment method is not enabled for this store');
     }
-    if (!['card', 'transfer', 'cod'].includes(paymentMethod)) {
-      throw new BadRequestException('The selected payment method is not supported');
+    // Paystack is the only supported payment method - do not allow others
+    if (paymentMethod !== 'paystack') {
+      throw new BadRequestException('Only Paystack is supported for checkout');
+    }
+    // Ensure paystack is always in the config's payment methods
+    if (!(config.paymentMethods || []).includes('paystack')) {
+      config.paymentMethods = ['paystack'];
+      await this.configRepo.save(config);
     }
     const deliveryFee = deliveryZone ? Number(deliveryZone.fee || 0) : 0;
     if (!Number.isFinite(deliveryFee) || deliveryFee < 0) {
@@ -321,7 +340,6 @@ export class OnlineStoreService {
         deliveryAddress: dto.deliveryAddress,
       }),
     }, tenant.id, branch.id);
-    if (paymentMethod === 'cod') return order;
 
     const frontendUrl = this.appConfig.get<string>('FRONTEND_URL') ||
       (this.appConfig.get('NODE_ENV') === 'production' ? '' : '');

@@ -1,7 +1,7 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, Like, LessThanOrEqual, FindOptionsWhere, Not } from 'typeorm';
+import { Repository, In, Like, LessThanOrEqual, FindOptionsWhere, Not, IsNull } from 'typeorm';
 import { Product } from './entities/product.entity';
 import { ProductCategory } from './entities/product-category.entity';
 import { ProductBrand } from './entities/product-brand.entity';
@@ -108,6 +108,7 @@ export class ProductService {
     if (command.costPrice !== undefined) updates.costPrice = command.costPrice;
     if (command.sellingPrice !== undefined) updates.sellingPrice = command.sellingPrice;
     if (command.markup !== undefined) updates.markup = command.markup;
+    if (command.stockQty !== undefined) updates.stockQty = command.stockQty;
     if (command.reorderPoint !== undefined) updates.reorderPoint = command.reorderPoint;
     if (command.minStockQty !== undefined) updates.minStockQty = command.minStockQty;
     if (command.maxStockQty !== undefined) updates.maxStockQty = command.maxStockQty;
@@ -407,30 +408,33 @@ export class ProductService {
   // ─── Queries ────────────────────────────────────────────────────────────
 
   async getProducts(query: GetProductsQuery): Promise<GetProductsResult> {
-    const where: FindOptionsWhere<Product> = { tenantId: query.tenantId };
-
-    if (query.branchId) {
-      where.branchId = query.branchId;
-    }
+    const base: FindOptionsWhere<Product> = { tenantId: query.tenantId };
 
     if (query.categoryId) {
-      where.categoryId = query.categoryId;
+      base.categoryId = query.categoryId;
     }
 
     if (query.brandId) {
-      where.brandId = query.brandId;
+      base.brandId = query.brandId;
     }
 
     if (query.search) {
-      where.name = Like(`%${query.search}%`);
+      base.name = Like(`%${query.search}%`);
     }
 
     if (query.onlyOnlineVisible) {
-      where.isOnlineVisible = true;
+      base.isOnlineVisible = true;
     }
 
     if (query.onlyAvailable) {
-      where.stockQty = Not(0);
+      base.stockQty = Not(0);
+    }
+
+    let where: FindOptionsWhere<Product> | FindOptionsWhere<Product>[];
+    if (query.branchId) {
+      where = [{ ...base, branchId: query.branchId }, { ...base, branchId: IsNull() }];
+    } else {
+      where = base;
     }
 
     const order = {};
@@ -766,6 +770,57 @@ export class ProductService {
       baseUnitId: u.baseUnitId,
       createdAt: u.createdAt,
     })) };
+  }
+
+  // ─── Category CRUD ─────────────────────────────────────────────────────
+
+  private slugify(value: string): string {
+    return value
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+  }
+
+  async createCategory(tenantId: string, dto: any): Promise<ProductCategory> {
+    if (!tenantId) throw new ForbiddenException('Business tenant context is required');
+    const name = String(dto?.name ?? '').trim();
+    if (!name) throw new ForbiddenException('Category name is required');
+    const slug = (dto?.slug ? String(dto.slug).trim() : this.slugify(name)) || this.slugify(name);
+    const existing = await this.categoryRepo.findOne({ where: { tenantId, slug } });
+    if (existing) throw new ConflictException(`Category with slug '${slug}' already exists`);
+    const category = this.categoryRepo.create({
+      tenantId,
+      name,
+      slug,
+      description: dto?.description,
+      parentId: dto?.parentId,
+      imageUrl: dto?.imageUrl,
+      sortOrder: Number(dto?.sortOrder ?? 0),
+    });
+    return this.categoryRepo.save(category);
+  }
+
+  async updateCategory(id: string, tenantId: string, dto: any): Promise<ProductCategory> {
+    const category = await this.categoryRepo.findOne({ where: { id, tenantId } });
+    if (!category) throw new NotFoundException('Category not found');
+    if (dto?.name !== undefined) category.name = String(dto.name).trim();
+    if (dto?.slug !== undefined) category.slug = String(dto.slug).trim();
+    if (dto?.description !== undefined) category.description = dto.description;
+    if (dto?.parentId !== undefined) category.parentId = dto.parentId;
+    if (dto?.imageUrl !== undefined) category.imageUrl = dto.imageUrl;
+    if (dto?.sortOrder !== undefined) category.sortOrder = Number(dto.sortOrder);
+    return this.categoryRepo.save(category);
+  }
+
+  async deleteCategory(id: string, tenantId: string): Promise<void> {
+    const category = await this.categoryRepo.findOne({ where: { id, tenantId } });
+    if (!category) throw new NotFoundException('Category not found');
+    const productCount = await this.productRepo.count({ where: { categoryId: id } });
+    if (productCount > 0) throw new ConflictException('Remove or reassign products in this category before deleting it');
+    const childCount = await this.categoryRepo.count({ where: { parentId: id } });
+    if (childCount > 0) throw new ConflictException('Delete child categories before deleting this category');
+    await this.categoryRepo.delete(id);
   }
 
   // ─── Event Emission ────────────────────────────────────────────────────

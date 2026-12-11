@@ -14,6 +14,14 @@ export class OnlineStoreConfig {
   storeName?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })
   domain?: string;
+  @Column({ type: 'text', nullable: true })
+  description?: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  heroTitle?: string;
+  @Column({ type: 'varchar', length: 32, nullable: true, default: '#7042c2' })
+  themeColor?: string;
+  @Column({ type: 'text', nullable: true })
+  logoUrl?: string;
   @Column({ type: 'varchar', length: 255, nullable: true, default: 'NGN' })
   currency?: string;
   @Column({ type: 'json', nullable: true })
