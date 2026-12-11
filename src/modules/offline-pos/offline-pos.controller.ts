@@ -35,7 +35,9 @@ export class OfflinePosController {
 
   @Get('catalog')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER)
-  @Permissions('products.view')
+  // Cashiers ring up sales without `products.view`; the till still needs the
+  // outlet catalogue to sell from.
+  @Permissions('products.view', 'pos.sales')
   @ApiOperation({ summary: 'Get the authenticated outlet catalog for offline POS caching' })
   async catalog(
     @Query('branchId', ParseUUIDPipe) branchId: string,

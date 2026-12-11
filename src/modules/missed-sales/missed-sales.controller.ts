@@ -37,8 +37,8 @@ export class MissedSalesController {
   }
 
   @Get()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
-  @Permissions('missedSales.view')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.AUDITOR)
+  @Permissions('missedSales.view', 'pos.sales')
   @ApiOperation({ summary: 'List missed sales' })
   @ApiOkResponse({ description: 'List' })
   async list(@Query(ValidationPipe) query: ListQueryDto, @CurrentUser() user: AuthUser) {
