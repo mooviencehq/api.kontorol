@@ -302,6 +302,15 @@ export class ProductController {
     };
   }
 
+  @Post('brands')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('brands.create')
+  @HttpCode(HttpStatus.CREATED)
+  async createBrand(@Body(ValidationPipe) dto: any, @CurrentUser() user: { tenantId?: string }) {
+    const result = await this.productService.createBrand(user?.tenantId || dto?.tenantId, dto);
+    return { status: 'success', message: 'Brand created', data: result };
+  }
+
   @Get('units')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.PROCUREMENT_OFFICER, BusinessRole.AUDITOR)
   @Permissions('products.view', 'units.view')
@@ -315,6 +324,15 @@ export class ProductController {
       message: 'Units retrieved',
       data: result,
     };
+  }
+
+  @Post('units')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('units.create')
+  @HttpCode(HttpStatus.CREATED)
+  async createUnit(@Body(ValidationPipe) dto: any, @CurrentUser() user: { tenantId?: string }) {
+    const result = await this.productService.createUnit(user?.tenantId || dto?.tenantId, dto);
+    return { status: 'success', message: 'Unit created', data: result };
   }
 
   @Get(':id')
@@ -366,6 +384,10 @@ export class ProductController {
       dto.tags,
       dto.attributes,
       dto.variants,
+      dto.bundles,
+      dto.expiryDate ? new Date(dto.expiryDate) : undefined,
+      dto.batchNumber,
+      dto.serialNumber,
       dto.updatedBy,
       dto.isActive,
     );

@@ -33,17 +33,19 @@ export class ProductService {
   // ─── Product CRUD ──────────────────────────────────────────────────────
 
   async createProduct(command: CreateProductCommand) {
+    const sku = command.sku?.trim() ||
+      `${(command.name?.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'PRD')}-${uuidv4().replace(/-/g, '').slice(0, 8).toUpperCase()}`
     // Check SKU uniqueness
-    const existingSku = await this.productRepo.findOne({ where: { sku: command.sku, tenantId: command.tenantId } });
+    const existingSku = await this.productRepo.findOne({ where: { sku, tenantId: command.tenantId } });
     if (existingSku) {
-      throw new ConflictException(`Product with SKU '${command.sku}' already exists in this tenant`);
+      throw new ConflictException(`Product with SKU '${sku}' already exists in this tenant`);
     }
 
     const product = (this.productRepo as any).create({
       id: uuidv4(),
       tenantId: command.tenantId,
       branchId: command.branchId,
-      sku: command.sku,
+      sku,
       barcode: command.barcode,
       name: command.name,
       description: command.description,
@@ -125,6 +127,10 @@ export class ProductService {
     if (command.tags !== undefined) updates.tags = command.tags;
     if (command.attributes !== undefined) updates.attributes = command.attributes;
     if (command.variants !== undefined) updates.variants = command.variants;
+    if (command.bundles !== undefined) updates.bundles = command.bundles;
+    if (command.expiryDate !== undefined) updates.expiryDate = command.expiryDate;
+    if (command.batchNumber !== undefined) updates.batchNumber = command.batchNumber;
+    if (command.serialNumber !== undefined) updates.serialNumber = command.serialNumber;
 
     await this.productRepo.update(command.productId, updates);
 
@@ -830,6 +836,40 @@ export class ProductService {
     const childCount = await this.categoryRepo.count({ where: { parentId: id } });
     if (childCount > 0) throw new ConflictException('Delete child categories before deleting this category');
     await this.categoryRepo.delete(id);
+  }
+
+  async createBrand(tenantId: string, dto: any): Promise<ProductBrand> {
+    if (!tenantId) throw new ForbiddenException('Business tenant context is required');
+    const name = String(dto?.name || '').trim();
+    if (!name) throw new ForbiddenException('Brand name is required');
+    const slug = String(dto?.slug || this.slugify(name)).trim() || this.slugify(name);
+    const existing = await this.brandRepo.findOne({ where: { tenantId, slug } });
+    if (existing) throw new ConflictException(`Brand '${name}' already exists`);
+    return this.brandRepo.save(this.brandRepo.create({
+      tenantId,
+      name,
+      slug,
+      description: dto?.description,
+      logoUrl: dto?.logoUrl,
+      website: dto?.website,
+    }));
+  }
+
+  async createUnit(tenantId: string, dto: any): Promise<ProductUnit> {
+    if (!tenantId) throw new ForbiddenException('Business tenant context is required');
+    const name = String(dto?.name || '').trim();
+    const abbreviation = String(dto?.abbreviation || '').trim();
+    if (!name || !abbreviation) throw new ForbiddenException('Unit name and abbreviation are required');
+    const existing = await this.unitRepo.findOne({ where: { tenantId, abbreviation } });
+    if (existing) throw new ConflictException(`Unit '${abbreviation}' already exists`);
+    return this.unitRepo.save(this.unitRepo.create({
+      tenantId,
+      name,
+      abbreviation,
+      type: dto?.type || 'pieces',
+      conversionFactor: dto?.conversionFactor,
+      baseUnitId: dto?.baseUnitId,
+    }));
   }
 
   // ─── Event Emission ────────────────────────────────────────────────────

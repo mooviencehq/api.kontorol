@@ -163,7 +163,12 @@ export class OnlineStoreService {
     const tenant = await this.tenantRepo.findOne({ where: { slug } as any });
     if (tenant) return tenant;
 
-    const normalized = slug.trim().toLowerCase();
+    const normalized = this.normalizeDomain(slug);
+    const directTenant = normalized
+      ? await this.tenantRepo.findOne({ where: { slug: normalized } as any })
+      : null;
+    if (directTenant) return directTenant;
+
     const subdomain = normalized.endsWith('.app.kontorol.com')
       ? normalized.replace(/\.app\.kontorol\.com$/, '')
       : normalized.split('.')[0];
@@ -172,11 +177,14 @@ export class OnlineStoreService {
       : null;
     if (subdomainTenant) return subdomainTenant;
 
-    const config = await this.configRepo.createQueryBuilder('config')
-      .where('LOWER(config.domain) = :domain', { domain: normalized })
-      .getOne();
-    if (config?.tenantId) {
-      const domainTenant = await this.tenantRepo.findOne({ where: { id: config.tenantId } as any });
+    const allConfigs = await this.configRepo.createQueryBuilder('config')
+      .select(['config.id', 'config.tenantId', 'config.domain'])
+      .getMany();
+    const matchingConfig = allConfigs.find((item) =>
+      item.domain && this.normalizeDomain(item.domain) === normalized,
+    );
+    if (matchingConfig?.tenantId) {
+      const domainTenant = await this.tenantRepo.findOne({ where: { id: matchingConfig.tenantId } as any });
       if (domainTenant) return domainTenant;
     }
     throw new NotFoundException(`Tenant ${slug} not found`);
@@ -445,6 +453,18 @@ export class OnlineStoreService {
       await this.ordersService.update(order.id, { paymentStatus: 'paid' }, tenant.id);
     }
     return { paymentStatus: result.status, orderId: order.id, provider: result.provider };
+  }
+
+  private normalizeDomain(value: string): string {
+    let domain = String(value || '').trim().toLowerCase();
+    try {
+      if (/^https?:\/\//i.test(domain)) domain = new URL(domain).hostname;
+    } catch {}
+    return domain
+      .replace(/\/.*$/, '')
+      .replace(/:\d+$/, '')
+      .replace(/^www\./, '')
+      .replace(/\.$/, '');
   }
 
   private async getFulfilmentBranch(tenantId: string, config: OnlineStoreConfig): Promise<Branch> {

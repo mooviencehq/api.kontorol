@@ -94,6 +94,10 @@ export class UpdateProductCommand {
     public readonly tags?: string[],
     public readonly attributes?: Record<string, any>,
     public readonly variants?: ProductVariant[],
+    public readonly bundles?: ProductBundle[],
+    public readonly expiryDate?: Date,
+    public readonly batchNumber?: string,
+    public readonly serialNumber?: string,
     public readonly updatedBy?: string,
     public readonly isActive?: boolean,
   ) {}
