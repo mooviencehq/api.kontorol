@@ -46,7 +46,7 @@ export class CashRegisterController {
   }
 
   @Get()
-  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR)
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER, BusinessRole.AUDITOR)
   @Permissions('pos.cashRegisterManage')
   @ApiOperation({ summary: 'List cash sessions' })
   @ApiOkResponse({ description: 'Paginated sessions' })

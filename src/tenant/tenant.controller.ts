@@ -18,7 +18,7 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiForbiddenResponse } from '@nestjs/swagger';
 import { PermissionsGuard } from '../core/permissions/permissions.guard';
 import { Permissions, Roles } from '../common/decorators/roles.decorator';
-import { BusinessRole } from '../core/roles/roles.enum';
+import { BusinessRole, BUSINESS_ROLES } from '../core/roles/roles.enum';
 import { TenantService } from './tenant.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { TeamService } from '../modules/team/team.service';
@@ -215,8 +215,12 @@ export class TenantController {
   // ─── Branch Operations ─────────────────────────────────────────────────
 
   @Get(':id/branches')
-  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
-  @Permissions('tenant.view', 'tenant.branches')
+  // Every member of the business needs the outlet list: the workspace sidebar
+  // shows it, and POS is scoped to the selected outlet. assertTenantScope()
+  // below already keeps callers inside their own tenant, and 'dashboard.view'
+  // is the one permission every business role holds.
+  @Roles(...BUSINESS_ROLES, BusinessRole.PLATFORM_ADMIN)
+  @Permissions('dashboard.view')
   @ApiOperation({ summary: 'List branches for a tenant' })
   @ApiOkResponse({ description: 'List of branches' })
   async listBranches(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
