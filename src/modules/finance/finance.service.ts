@@ -513,6 +513,7 @@ export class FinanceService {
         .addSelect('COUNT(i.id)', 'count')
         .where('i.tenantId = :tenantId', { tenantId })
         .andWhere('i.date BETWEEN :from AND :to', range)
+        .andWhere("COALESCE(i.source, '') <> 'pos_sale'")
         .getRawOne(),
     ]);
 

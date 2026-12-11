@@ -7,6 +7,29 @@ export class OnlineStoreConfigDto {
   storeName?: string;
   @IsOptional()
   @IsString()
+  description?: string;
+  @IsOptional()
+  @IsString()
+  heroTitle?: string;
+  @IsOptional()
+  @IsString()
+  themeColor?: string;
+  @IsOptional()
+  @IsString()
+  logoUrl?: string;
+  @IsOptional()
+  @IsString()
+  coverImageUrl?: string;
+  @IsOptional()
+  @IsString()
+  accentColor?: string;
+  @IsOptional()
+  @IsString()
+  fontFamily?: string;
+  @IsOptional()
+  cms?: any;
+  @IsOptional()
+  @IsString()
   domain?: string;
   @IsOptional()
   @IsString()

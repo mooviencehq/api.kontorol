@@ -38,10 +38,21 @@ export class OnlineStoreService {
         storeName: 'Online Store',
         currency: 'NGN',
         deliveryZones: [],
-        paymentMethods: ['card', 'transfer', 'cod'],
+        paymentMethods: ['paystack'],
         status: 'active',
       });
       config = await this.configRepo.save(config);
+    }
+
+    const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
+    if (tenant) {
+      let branding: any = {};
+      try { branding = typeof tenant.branding === 'string' ? JSON.parse(tenant.branding) : tenant.branding || {}; } catch { branding = {}; }
+      if (!config.themeColor) config.themeColor = branding?.primaryColor || '#7042c2';
+      if (!config.logoUrl) config.logoUrl = tenant.logoUrl || undefined;
+      if (!config.storeName || config.storeName === 'Online Store') {
+        if (tenant.name) config.storeName = tenant.name;
+      }
     }
     return config;
   }
@@ -55,7 +66,9 @@ export class OnlineStoreService {
       });
       if (!branch) throw new BadRequestException('Fulfilment outlet must be an active outlet in this business');
     }
-    Object.assign(config, dto);
+    for (const [key, value] of Object.entries(dto)) {
+      if (value !== undefined) (config as any)[key] = value;
+    }
     return this.configRepo.save(config);
   }
 
@@ -148,13 +161,44 @@ export class OnlineStoreService {
 
   async resolveTenantBySlug(slug: string): Promise<Tenant> {
     const tenant = await this.tenantRepo.findOne({ where: { slug } as any });
-    if (!tenant) throw new NotFoundException(`Tenant ${slug} not found`);
-    return tenant;
+    if (tenant) return tenant;
+
+    const normalized = slug.trim().toLowerCase();
+    const subdomain = normalized.endsWith('.app.kontorol.com')
+      ? normalized.replace(/\.app\.kontorol\.com$/, '')
+      : normalized.split('.')[0];
+    const subdomainTenant = subdomain
+      ? await this.tenantRepo.findOne({ where: { slug: subdomain } as any })
+      : null;
+    if (subdomainTenant) return subdomainTenant;
+
+    const config = await this.configRepo.createQueryBuilder('config')
+      .where('LOWER(config.domain) = :domain', { domain: normalized })
+      .getOne();
+    if (config?.tenantId) {
+      const domainTenant = await this.tenantRepo.findOne({ where: { id: config.tenantId } as any });
+      if (domainTenant) return domainTenant;
+    }
+    throw new NotFoundException(`Tenant ${slug} not found`);
   }
 
   async getPublicConfig(tenantSlug: string): Promise<any> {
     const tenant = await this.resolveTenantBySlug(tenantSlug);
-    return this.getConfig(tenant.id);
+    const config = await this.getConfig(tenant.id);
+    return {
+      ...config,
+      cms: {
+        layout: 'editorial',
+        announcement: '',
+        featuredLabel: 'Featured',
+        sections: ['hero', 'featured', 'catalog', 'newsletter'],
+        footerText: '',
+        socialLinks: {},
+        seoTitle: config.storeName,
+        seoDescription: config.description,
+        ...(config.cms && typeof config.cms === 'object' ? config.cms : {}),
+      },
+    };
   }
 
   async listPublicProducts(tenantSlug: string, query: OnlineProductsQueryDto = {}): Promise<any> {
@@ -205,7 +249,7 @@ export class OnlineStoreService {
         images: product.images,
         available: Number(product.stockQty) > 0,
       }];
-    });
+    }).sort((a, b) => Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured)));
     const searchTerm = query.search?.trim();
     if (searchTerm && page === 1) {
       if (items.length) {
@@ -292,12 +336,21 @@ export class OnlineStoreService {
     if (deliveryMode === 'delivery' && (!deliveryZone || !dto.deliveryAddress)) {
       throw new BadRequestException('Choose a valid delivery zone and provide a delivery address');
     }
-    const paymentMethod = dto.paymentMethod || 'transfer';
-    if (!(config.paymentMethods || []).includes(paymentMethod)) {
+    const requestedPaymentMethod = dto.paymentMethod || 'paystack';
+    const paymentMethod =
+      requestedPaymentMethod === 'card' ? 'monnify_card'
+      : requestedPaymentMethod === 'transfer' ? 'monnify_transfer'
+      : requestedPaymentMethod === 'cod' ? 'cash_on_delivery'
+      : requestedPaymentMethod;
+    const enabledMethods = (config.paymentMethods || ['paystack'])
+      .map((method: any) => String(method));
+    const aliasEnabled =
+      (paymentMethod === 'monnify_card' && enabledMethods.includes('card')) ||
+      (paymentMethod === 'monnify_transfer' && enabledMethods.includes('transfer')) ||
+      (paymentMethod === 'cash_on_delivery' && enabledMethods.includes('cod')) ||
+      (paymentMethod === 'paystack' && enabledMethods.includes('card'));
+    if (!enabledMethods.includes(paymentMethod) && !aliasEnabled) {
       throw new BadRequestException('The selected payment method is not enabled for this store');
-    }
-    if (!['card', 'transfer', 'cod'].includes(paymentMethod)) {
-      throw new BadRequestException('The selected payment method is not supported');
     }
     const deliveryFee = deliveryZone ? Number(deliveryZone.fee || 0) : 0;
     if (!Number.isFinite(deliveryFee) || deliveryFee < 0) {
@@ -321,7 +374,6 @@ export class OnlineStoreService {
         deliveryAddress: dto.deliveryAddress,
       }),
     }, tenant.id, branch.id);
-    if (paymentMethod === 'cod') return order;
 
     const frontendUrl = this.appConfig.get<string>('FRONTEND_URL') ||
       (this.appConfig.get('NODE_ENV') === 'production' ? '' : '');
@@ -333,8 +385,13 @@ export class OnlineStoreService {
     }
     const callbackUrl = new URL(`/store/${encodeURIComponent(tenant.slug)}`, frontendUrl);
     callbackUrl.searchParams.set('orderId', order.id);
+    if (paymentMethod === 'cash_on_delivery') {
+      await this.ordersService.update(order.id, { paymentStatus: 'unpaid', paymentMethod: 'cod' }, tenant.id);
+      return { ...order, paymentStatus: 'cod', orderNumber: order.orderNumber };
+    }
     try {
-      const payment = await this.paymentService.initializeTransaction({
+      const isMonnify = paymentMethod === 'monnify_card' || paymentMethod === 'monnify_transfer';
+      const paymentParams: any = {
         email: dto.customerEmail,
         amount: Number(order.total),
         currency: config.currency || 'NGN',
@@ -346,7 +403,14 @@ export class OnlineStoreService {
           customerName: dto.customerName,
           description: `Order ${order.orderNumber}`,
         },
-      });
+      };
+      if (isMonnify) {
+        paymentParams.paymentMethods =
+          paymentMethod === 'monnify_card' ? ['CARD'] : ['ACCOUNT_TRANSFER'];
+      }
+      const payment = isMonnify
+        ? await this.paymentService.initializeTransactionForProvider('monnify', paymentParams)
+        : await this.paymentService.initializeTransactionForProvider('paystack', paymentParams);
       await this.ordersService.update(order.id, { paymentReference: payment.reference }, tenant.id);
       return { ...order, payment };
     } catch (error) {
@@ -365,7 +429,12 @@ export class OnlineStoreService {
     if (!order.paymentReference) throw new BadRequestException('This order has no initialized online payment');
     if (order.paymentStatus === 'paid') return { paymentStatus: 'paid', orderId: order.id };
 
-    const result = await this.paymentService.verifyTransaction(order.paymentReference);
+    const provider = order.paymentMethod === 'monnify_card' || order.paymentMethod === 'monnify_transfer'
+      ? 'monnify'
+      : 'paystack';
+    const result = provider === 'monnify'
+      ? await this.paymentService.monnifyVerifyTransaction(order.paymentReference)
+      : await this.paymentService.verifyTransaction(order.paymentReference);
     if (result.status === 'success') {
       const expectedCurrency = String(config.currency || 'NGN').toUpperCase();
       if (result.reference !== order.paymentReference ||

@@ -43,6 +43,7 @@ export class CreateProductCommand {
     public readonly bundles: ProductBundle[] = [],
     public readonly createdAt: Date = new Date(),
     public readonly createdBy?: string,
+    public readonly isActive: boolean = true,
   ) {}
 }
 
@@ -78,6 +79,7 @@ export class UpdateProductCommand {
     public readonly costPrice?: number,
     public readonly sellingPrice?: number,
     public readonly markup?: number,
+    public readonly stockQty?: number,
     public readonly reorderPoint?: number,
     public readonly minStockQty?: number,
     public readonly maxStockQty?: number,
@@ -93,6 +95,7 @@ export class UpdateProductCommand {
     public readonly attributes?: Record<string, any>,
     public readonly variants?: ProductVariant[],
     public readonly updatedBy?: string,
+    public readonly isActive?: boolean,
   ) {}
 }
 

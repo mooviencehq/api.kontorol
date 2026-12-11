@@ -30,7 +30,8 @@ import { ProductUnit } from './entities/product-unit.entity';
 import { StockTransaction } from './entities/stock-transaction.entity';
 import { InventoryCount, InventoryCountLine } from './entities/inventory-count.entity';
 import { ProductWorkflowService } from './product-workflow.service';
-import { Branch } from '../../tenant/entities/tenant.entity';
+import { Branch, Tenant } from '../../tenant/entities/tenant.entity';
+import { CatalogSeederService } from './catalog-seeder.service';
 import { CreateProductCommand } from './commands/create-product.command';
 import { UpdateProductCommand } from './commands/create-product.command';
 import { StockInCommand } from './commands/create-product.command';
@@ -60,12 +61,14 @@ import { MissedSalesModule } from '../missed-sales/missed-sales.module';
       InventoryCount,
       InventoryCountLine,
       Branch,
+    Tenant,
     ]),
     MissedSalesModule,
   ],
   controllers: [ProductController],
   providers: [
     ProductService,
+    CatalogSeederService,
     ProductWorkflowService,
     CreateProductHandler,
     UpdateProductHandler,

@@ -1,6 +1,7 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 
 @Entity('sales')
+@Index('idx_sales_tenant_order_unique', ['tenantId', 'orderId'], { unique: true, where: '"orderId" IS NOT NULL' })
 export class Sale {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -8,6 +9,8 @@ export class Sale {
   tenantId?: string;
   @Column({ type: 'uuid', nullable: true })
   branchId?: string;
+  @Column({ type: 'uuid', nullable: true })
+  orderId?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })
   receiptNumber?: string;
   @Column({ type: 'uuid', nullable: true })

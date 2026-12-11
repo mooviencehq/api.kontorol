@@ -87,7 +87,7 @@ export class CustomersService {
 
     if (query.status) qb.andWhere('customer.status = :status', { status: query.status });
     if (query.group) qb.andWhere('customer.group = :group', { group: query.group });
-    if (query.branchId) qb.andWhere('customer.branchId = :branchId', { branchId: query.branchId });
+    if (query.branchId) qb.andWhere('(customer.branchId = :branchId OR customer.branchId IS NULL)', { branchId: query.branchId });
     if (query.search) {
       qb.andWhere(
         '(customer.name ILIKE :search OR customer.email ILIKE :search OR customer.phone ILIKE :search)',

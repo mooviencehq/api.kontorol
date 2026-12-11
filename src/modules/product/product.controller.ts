@@ -32,7 +32,7 @@ import { ProductCreatedEvent, ProductUpdatedEvent, StockInRecordedEvent, StockOu
 import { GetProductsQuery, GetProductByIdQuery, SearchProductsQuery, GetLowStockProductsQuery, GetProductCategoriesQuery, GetProductBrandsQuery, GetProductUnitsQuery, GetProductStockByBranchQuery } from './queries/get-products.query';
 import { ProductService } from './product.service';
 import { ProductWorkflowService } from './product-workflow.service';
-import { ProductDto, UpdateProductDto, StockInDto, StockOutDto, StockTransferDto, StockAdjustmentDto, RecordDamagedGoodsDto, RecordExpiredProductsDto, SearchProductsDto, GetLowStockDto } from './dto/product.dto';
+import { ProductDto, UpdateProductDto, StockInDto, StockOutDto, StockTransferDto, StockAdjustmentDto, RecordDamagedGoodsDto, RecordExpiredProductsDto, SearchProductsDto, GetLowStockDto, CategoryDto } from './dto/product.dto';
 import { CreateInventoryCountDto, InventoryCountLinesDto, ProductImportDto } from './dto/product-workflow.dto';
 
 @ApiTags('Products')
@@ -144,7 +144,7 @@ export class ProductController {
       dto.costPrice || 0,
       dto.sellingPrice || 0,
       dto.markup || 0,
-      dto.stockQty || 0,
+      (dto.stockQty ?? dto.quantity ?? 0) as number,
       dto.reorderPoint || 0,
       dto.minStockQty || 0,
       dto.maxStockQty || 0,
@@ -165,6 +165,7 @@ export class ProductController {
       dto.bundles || [],
       undefined,
       dto.createdBy,
+      dto.isActive ?? true,
     );
 
     const result = await this.commandDispatcher.execute(command);
@@ -242,14 +243,48 @@ export class ProductController {
   @Permissions('products.view', 'categories.view')
   @ApiOperation({ summary: 'List product categories' })
   @ApiOkResponse({ description: 'Product categories' })
-  async categories(@Query(ValidationPipe) query: GetProductCategoriesQuery) {
-    const result = await this.queryDispatcher.execute(query);
+  async categories(@Query(ValidationPipe) query: GetProductCategoriesQuery, @CurrentUser() user: { tenantId?: string }) {
+    const tenantId = user?.tenantId || query?.tenantId;
+    if (!tenantId) throw new ForbiddenException('Business tenant context is required');
+    const result = await this.queryDispatcher.execute(new GetProductCategoriesQuery(tenantId, query?.parentCategoryId, query?.page ?? 1, query?.limit ?? 100));
 
     return {
       status: 'success',
       message: 'Categories retrieved',
       data: result,
     };
+  }
+
+  @Post('categories')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('categories.create')
+  @ApiOperation({ summary: 'Create a product category' })
+  @HttpCode(HttpStatus.CREATED)
+  async createCategory(@Body(ValidationPipe) dto: CategoryDto, @CurrentUser() user: { tenantId?: string }) {
+    const tenantId = user?.tenantId || dto?.tenantId;
+    const result = await this.productService.createCategory(tenantId, dto);
+    return { status: 'success', message: 'Category created', data: result };
+  }
+
+  @Put('categories/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER, BusinessRole.PROCUREMENT_OFFICER)
+  @Permissions('categories.edit')
+  @ApiOperation({ summary: 'Update a product category' })
+  @HttpCode(HttpStatus.OK)
+  async updateCategory(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: CategoryDto, @CurrentUser() user: { tenantId?: string }) {
+    const tenantId = user?.tenantId || dto?.tenantId;
+    const result = await this.productService.updateCategory(id, tenantId, dto);
+    return { status: 'success', message: 'Category updated', data: result };
+  }
+
+  @Delete('categories/:id')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.INVENTORY_OFFICER)
+  @Permissions('categories.delete')
+  @ApiOperation({ summary: 'Delete a product category' })
+  @HttpCode(HttpStatus.OK)
+  async deleteCategory(@Param('id', ParseUUIDPipe) id: string, @Query('tenantId') tenantId: string, @CurrentUser() user: { tenantId?: string }) {
+    await this.productService.deleteCategory(id, user?.tenantId || tenantId);
+    return { status: 'success', message: 'Category deleted' };
   }
 
   @Get('brands')
@@ -316,6 +351,7 @@ export class ProductController {
       dto.costPrice,
       dto.sellingPrice,
       dto.markup,
+      (dto.stockQty ?? dto.quantity),
       dto.reorderPoint,
       dto.minStockQty,
       dto.maxStockQty,
@@ -331,6 +367,7 @@ export class ProductController {
       dto.attributes,
       dto.variants,
       dto.updatedBy,
+      dto.isActive,
     );
 
     const result = await this.commandDispatcher.execute(command);

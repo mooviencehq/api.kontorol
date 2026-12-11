@@ -12,6 +12,7 @@ export class ProductDto {
   @IsOptional() @IsNumber() costPrice?: number;
   @IsOptional() @IsNumber() sellingPrice?: number;
   @IsOptional() @IsNumber() quantity?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() @IsString() tenantId?: string;
   @IsOptional() @IsString() branchId?: string;
 }
@@ -60,6 +61,17 @@ export class RecordExpiredProductsDto {
   @IsOptional() @IsString() notes?: string;
   @IsOptional() @IsUUID() branchId?: string;
 }
+export class CategoryDto {
+  [key: string]: any;
+  @IsOptional() @IsString() name?: string;
+  @IsOptional() @IsString() slug?: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsUUID() parentId?: string;
+  @IsOptional() @IsString() imageUrl?: string;
+  @IsOptional() @IsInt() sortOrder?: number;
+  @IsOptional() @IsUUID() tenantId?: string;
+}
+
 export class SearchProductsDto {
   [key: string]: any;
   @IsOptional() @IsString() query?: string;

@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Post, Put, Delete, Body, Param, Query,
+  Controller, Get, Post, Put, Delete, Body, Param, Query, ForbiddenException,
   UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiBody } from '@nestjs/swagger';
@@ -12,7 +12,7 @@ import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter'
 import { OrdersService } from './orders.service';
 import {
   CreateOrdersDto, UpdateOrdersDto, UpdateOrderStatusDto,
-  CancelOrderDto, OrdersQueryDto,
+  CancelOrderDto, OrdersQueryDto, PosOrderCheckoutDto,
 } from './orders.dto';
 
 interface AuthUser {
@@ -36,7 +36,10 @@ export class OrdersController {
   @ApiCreatedResponse({ description: 'Created' })
   @HttpCode(HttpStatus.CREATED)
   async create(@Body(ValidationPipe) dto: CreateOrdersDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.create(dto, user.tenantId, user.branchId, user.userId);
+    if (user.branchId && dto.branchId && user.branchId !== dto.branchId) {
+      throw new ForbiddenException('You cannot create an order for another outlet');
+    }
+    const result = await this.service.create(dto, user.tenantId, user.branchId || dto.branchId, user.userId);
     return { status: 'success', message: 'Order created', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -51,6 +54,39 @@ export class OrdersController {
       status: 'success', message: 'Orders retrieved', data: result,
       meta: { timestamp: new Date().toISOString(), pagination: { page: result.page, limit: result.limit, totalItems: result.total, totalPages: result.totalPages } },
     };
+  }
+
+  @Get('pos-eligible')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER)
+  @Permissions('orders.view')
+  @ApiOperation({ summary: 'List unpaid orders eligible for POS checkout at an outlet' })
+  async listPosEligible(@Query('branchId') branchId: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.findPosEligible(branchId, user.branchId, user.tenantId);
+    return { status: 'success', message: 'Eligible POS orders retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/checkout')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.CASHIER)
+  @Permissions('pos.sales')
+  @ApiOperation({ summary: 'Check out an unpaid order through POS' })
+  @HttpCode(HttpStatus.OK)
+  async checkout(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('branchId') branchId: string,
+    @Body(ValidationPipe) dto: PosOrderCheckoutDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    if (user.branchId && branchId && user.branchId !== branchId) {
+      throw new ForbiddenException('You cannot check out an order for another outlet');
+    }
+    const result = await this.service.checkoutPosOrder(
+      id,
+      dto,
+      user.tenantId,
+      user.branchId || branchId,
+      user.userId,
+    );
+    return { status: 'success', message: 'Order checked out', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Put(':id/status')

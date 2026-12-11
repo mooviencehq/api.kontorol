@@ -27,8 +27,17 @@ export class PaymentService {
     return (await this.getAdapter()).initializeTransaction(params);
   }
 
+  async initializeTransactionForProvider(provider: 'paystack' | 'monnify', params: any) {
+    const adapter = provider === 'monnify' ? this.monnify : this.paystack;
+    return adapter.initializeTransaction(params);
+  }
+
   async verifyTransaction(reference: string) {
     return (await this.getAdapter()).verifyTransaction(reference);
+  }
+
+  async monnifyVerifyTransaction(reference: string) {
+    return this.monnify.verifyTransaction(reference);
   }
 
   async verifyWebhookSignature(payload: string, signature: string) {

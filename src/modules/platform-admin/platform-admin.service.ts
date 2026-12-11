@@ -1,10 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { Tenant } from '../../tenant/entities/tenant.entity';
 import { User } from '../../auth/entities/user.entity';
 import { SupportTicket } from './entities';
+import { ProductCategory } from '../../modules/product/entities/product-category.entity';
+import { Product } from '../../modules/product/entities/product.entity';
 
 @Injectable()
 export class PlatformAdminService {
@@ -12,7 +14,78 @@ export class PlatformAdminService {
     @InjectRepository(Tenant) private tenantRepo: Repository<Tenant>,
     @InjectRepository(User) private userRepo: Repository<User>,
     @InjectRepository(SupportTicket) private ticketRepo: Repository<SupportTicket>,
+    @InjectRepository(ProductCategory) private categoryRepo: Repository<ProductCategory>,
+    @InjectRepository(Product) private productRepo: Repository<Product>,
   ) {}
+
+  private slugify(value: string): string {
+    return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+
+  async listCategories(query: any = {}): Promise<any> {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+    const qb = this.categoryRepo.createQueryBuilder('c');
+    const [rows, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
+    const mapped = await Promise.all(rows.map(async (c: any) => {
+      const tenant = await this.tenantRepo.findOne({ where: { id: c.tenantId } });
+      const productCount = await this.productRepo.count({ where: { categoryId: c.id } });
+      return {
+        id: c.id,
+        tenantId: c.tenantId,
+        tenantName: tenant?.name ?? tenant?.slug ?? c.tenantId,
+        name: c.name,
+        slug: c.slug,
+        description: c.description,
+        imageUrl: c.imageUrl,
+        sortOrder: c.sortOrder,
+        productCount,
+        updatedAt: c.updatedAt,
+      };
+    }));
+    return { items: mapped, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
+  }
+
+  async createCategory(dto: any): Promise<any> {
+    const tenantId = dto?.tenantId;
+    if (!tenantId) throw new ForbiddenException('Business tenant is required');
+    const name = String(dto?.name ?? '').trim();
+    if (!name) throw new ForbiddenException('Category name is required');
+    const slug = (dto?.slug ? String(dto.slug).trim() : this.slugify(name)) || this.slugify(name);
+    const existing = await this.categoryRepo.findOne({ where: { tenantId, slug } });
+    if (existing) throw new ConflictException(`Category with slug '${slug}' already exists`);
+    const category = this.categoryRepo.create({
+      tenantId,
+      name,
+      slug,
+      description: dto?.description,
+      imageUrl: dto?.imageUrl,
+      sortOrder: Number(dto?.sortOrder ?? 0),
+    });
+    const saved = await this.categoryRepo.save(category);
+    return { ...saved, tenantName: (await this.tenantRepo.findOne({ where: { id: tenantId } }))?.name };
+  }
+
+  async updateCategory(id: string, dto: any): Promise<any> {
+    const category = await this.categoryRepo.findOne({ where: { id } });
+    if (!category) throw new NotFoundException('Category not found');
+    if (dto?.name !== undefined) category.name = String(dto.name).trim();
+    if (dto?.slug !== undefined) category.slug = String(dto.slug).trim();
+    if (dto?.description !== undefined) category.description = dto.description;
+    if (dto?.imageUrl !== undefined) category.imageUrl = dto.imageUrl;
+    if (dto?.sortOrder !== undefined) category.sortOrder = Number(dto.sortOrder);
+    const saved = await this.categoryRepo.save(category);
+    const tenant = await this.tenantRepo.findOne({ where: { id: saved.tenantId } });
+    return { ...saved, tenantName: tenant?.name };
+  }
+
+  async deleteCategory(id: string): Promise<void> {
+    const category = await this.categoryRepo.findOne({ where: { id } });
+    if (!category) throw new NotFoundException('Category not found');
+    const productCount = await this.productRepo.count({ where: { categoryId: id } });
+    if (productCount > 0) throw new ConflictException('Remove or reassign products in this category before deleting it');
+    await this.categoryRepo.delete(id);
+  }
 
   // ─── Tenants ─────────────────────────────────────────────────────────
 
