@@ -1,6 +1,7 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 
 @Entity('orders')
+@Index('idx_orders_tenant_branch_payment', ['tenantId', 'branchId', 'paymentStatus'])
 export class Order {
   @PrimaryGeneratedColumn('uuid')
   id: string;

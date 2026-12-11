@@ -1,6 +1,6 @@
 import {
   Controller, Get, Post, Put, Delete, Body, Param, Query,
-  UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe,
+  UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe, ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiBody } from '@nestjs/swagger';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
@@ -43,6 +43,10 @@ export class PosController {
   @ApiOperation({ summary: 'List sales' })
   @ApiOkResponse({ description: 'Paginated sales' })
   async list(@Query(ValidationPipe) query: PosQueryDto, @CurrentUser() user: AuthUser) {
+    if (user.branchId && query.branchId && user.branchId !== query.branchId) {
+      throw new ForbiddenException('You cannot view POS sales for another outlet');
+    }
+    if (user.branchId) query.branchId = user.branchId;
     const result = await this.service.findAll(query, user.tenantId);
     return {
       status: 'success', message: 'Sales retrieved', data: result,

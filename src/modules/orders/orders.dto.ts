@@ -1,17 +1,18 @@
-import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsArray, ValidateNested, Min } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsNumber, IsInt, IsArray, ValidateNested, Min, IsIn, IsBoolean } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class OrderItemInputDto {
-  @IsUUID()
-  productId: string;
-
   @IsOptional()
-  @IsString()
-  productName?: string;
+  @IsUUID()
+  productId?: string;
 
   @IsOptional()
   @IsString()
   sku?: string;
+
+  @IsOptional()
+  @IsString()
+  productName?: string;
 
   @IsInt()
   @Min(1)
@@ -33,6 +34,9 @@ export class CreateOrdersDto {
   @IsOptional()
   @IsUUID()
   customerId?: string;
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
   @IsOptional()
   @IsString()
   customerName?: string;
@@ -84,9 +88,6 @@ export class CreateOrdersDto {
 
 export class UpdateOrdersDto {
   @IsOptional()
-  @IsString()
-  orderNumber?: string;
-  @IsOptional()
   @IsUUID()
   customerId?: string;
   @IsOptional()
@@ -137,6 +138,18 @@ export class CancelOrderDto {
   @IsOptional()
   @IsString()
   reason?: string;
+}
+
+export class PosOrderCheckoutDto {
+  @IsIn(['cash', 'bank_transfer', 'card'])
+  paymentMethod: 'cash' | 'bank_transfer' | 'card';
+
+  @IsBoolean()
+  confirmedPayment: boolean;
+
+  @IsOptional()
+  @IsString()
+  paymentReference?: string;
 }
 
 export class OrdersQueryDto {

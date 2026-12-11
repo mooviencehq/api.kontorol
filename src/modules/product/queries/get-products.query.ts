@@ -19,6 +19,7 @@ export class GetProductsQuery {
     public readonly includeStock: boolean = true,
     public readonly onlyOnlineVisible: boolean = false,
     public readonly onlyAvailable: boolean = false,
+    public readonly onlyActive: boolean = false,
   ) {}
 }
 
@@ -51,6 +52,7 @@ export interface ProductListItem {
   reorderPoint: number;
   minStockQty: number;
   maxStockQty: number;
+  isActive: boolean;
   isOnlineVisible: boolean;
   isOnlinePurchasable: boolean;
   isPrescriptionRequired: boolean;
@@ -98,6 +100,7 @@ export interface GetProductByIdResult {
   reorderPoint: number;
   minStockQty: number;
   maxStockQty: number;
+  isActive: boolean;
   isOnlineVisible: boolean;
   isOnlinePurchasable: boolean;
   isPrescriptionRequired: boolean;
@@ -175,6 +178,7 @@ export interface ProductSearchResult {
   barcode?: string;
   sellingPrice: number;
   stockQty: number;
+  isActive: boolean;
   isOnlineVisible: boolean;
   matchScore: number;
 }

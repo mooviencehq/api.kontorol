@@ -12,6 +12,7 @@ export class ProductDto {
   @IsOptional() @IsNumber() costPrice?: number;
   @IsOptional() @IsNumber() sellingPrice?: number;
   @IsOptional() @IsNumber() quantity?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() @IsString() tenantId?: string;
   @IsOptional() @IsString() branchId?: string;
 }

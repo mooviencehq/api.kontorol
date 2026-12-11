@@ -88,6 +88,10 @@ export class Product {
   @Column({ type: 'int', default: 0 })
   maxStockQty: number;
 
+  @Column({ type: 'boolean', default: true })
+  @Index('idx_products_active')
+  isActive: boolean;
+
   @Column({ type: 'boolean', default: false })
   @Index()
   isOnlineVisible: boolean;

@@ -157,4 +157,7 @@ export class PosQueryDto {
   @IsOptional()
   @IsString()
   search?: string;
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
 }

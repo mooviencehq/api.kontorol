@@ -50,6 +50,8 @@ import { CreateOrderStatusEmailOutbox1796196000000 } from './database/migrations
 import { AddInventoryCustomerCashWorkflows1796196100000 } from './database/migrations/1796196100000-add-inventory-customer-cash-workflows';
 import { AddFinanceReportWorkflows1796196200000 } from './database/migrations/1796196200000-add-finance-report-workflows';
 import { AddTeamOutletPermissions1796196300000 } from './database/migrations/1796196300000-add-team-outlet-permissions';
+import { AddOrderPosCheckoutLinks1796196400000 } from './database/migrations/1796196400000-add-order-pos-checkout-links';
+import { AddProductActiveStatus1796196500000 } from './database/migrations/1796196500000-add-product-active-status';
 
 @Module({
   imports: [
@@ -84,6 +86,8 @@ import { AddTeamOutletPermissions1796196300000 } from './database/migrations/179
           AddInventoryCustomerCashWorkflows1796196100000,
           AddFinanceReportWorkflows1796196200000,
           AddTeamOutletPermissions1796196300000,
+          AddOrderPosCheckoutLinks1796196400000,
+          AddProductActiveStatus1796196500000,
         ],
         migrationsRun: configService.get('NODE_ENV') === 'production',
         logging: configService.get('NODE_ENV') === 'development',

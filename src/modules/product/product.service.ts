@@ -57,6 +57,7 @@ export class ProductService {
       reorderPoint: command.reorderPoint,
       minStockQty: command.minStockQty,
       maxStockQty: command.maxStockQty,
+      isActive: command.isActive,
       isOnlineVisible: command.isOnlineVisible,
       isOnlinePurchasable: command.isOnlinePurchasable,
       isPrescriptionRequired: command.isPrescriptionRequired,
@@ -112,6 +113,7 @@ export class ProductService {
     if (command.reorderPoint !== undefined) updates.reorderPoint = command.reorderPoint;
     if (command.minStockQty !== undefined) updates.minStockQty = command.minStockQty;
     if (command.maxStockQty !== undefined) updates.maxStockQty = command.maxStockQty;
+    if (command.isActive !== undefined) updates.isActive = command.isActive;
     if (command.isOnlineVisible !== undefined) updates.isOnlineVisible = command.isOnlineVisible;
     if (command.isOnlinePurchasable !== undefined) updates.isOnlinePurchasable = command.isOnlinePurchasable;
     if (command.isPrescriptionRequired !== undefined) updates.isPrescriptionRequired = command.isPrescriptionRequired;
@@ -308,6 +310,7 @@ export class ProductService {
         reorderPoint: fromProduct.reorderPoint,
         minStockQty: fromProduct.minStockQty,
         maxStockQty: fromProduct.maxStockQty,
+        isActive: fromProduct.isActive,
         isOnlineVisible: fromProduct.isOnlineVisible,
         isOnlinePurchasable: fromProduct.isOnlinePurchasable,
         isPrescriptionRequired: fromProduct.isPrescriptionRequired,
@@ -429,6 +432,9 @@ export class ProductService {
     if (query.onlyAvailable) {
       base.stockQty = Not(0);
     }
+    if (String(query.onlyActive).toLowerCase() === 'true') {
+      base.isActive = true;
+    }
 
     let where: FindOptionsWhere<Product> | FindOptionsWhere<Product>[];
     if (query.branchId) {
@@ -470,6 +476,7 @@ export class ProductService {
       reorderPoint: p.reorderPoint,
       minStockQty: p.minStockQty,
       maxStockQty: p.maxStockQty,
+      isActive: p.isActive,
       isOnlineVisible: p.isOnlineVisible,
       isOnlinePurchasable: p.isOnlinePurchasable,
       isPrescriptionRequired: p.isPrescriptionRequired,
@@ -531,6 +538,7 @@ export class ProductService {
       reorderPoint: product.reorderPoint,
       minStockQty: product.minStockQty,
       maxStockQty: product.maxStockQty,
+      isActive: product.isActive,
       isOnlineVisible: product.isOnlineVisible,
       isOnlinePurchasable: product.isOnlinePurchasable,
       isPrescriptionRequired: product.isPrescriptionRequired,
@@ -601,6 +609,7 @@ export class ProductService {
         barcode: p.barcode,
         sellingPrice: p.sellingPrice,
         stockQty: p.stockQty,
+        isActive: p.isActive,
         isOnlineVisible: p.isOnlineVisible,
         matchScore: this.calculateMatchScore(p.name, query.query),
       })),

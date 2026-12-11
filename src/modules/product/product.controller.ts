@@ -165,6 +165,7 @@ export class ProductController {
       dto.bundles || [],
       undefined,
       dto.createdBy,
+      dto.isActive ?? true,
     );
 
     const result = await this.commandDispatcher.execute(command);
@@ -366,6 +367,7 @@ export class ProductController {
       dto.attributes,
       dto.variants,
       dto.updatedBy,
+      dto.isActive,
     );
 
     const result = await this.commandDispatcher.execute(command);

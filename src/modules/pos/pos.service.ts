@@ -5,7 +5,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository, Between, MoreThanOrEqual, LessThanOrEqual } from 'typeorm';
+import { DataSource, Repository, Between, MoreThanOrEqual, LessThanOrEqual, In } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { Sale, SaleItem } from './entities';
 import { Product } from '../product/entities/product.entity';
@@ -113,6 +113,7 @@ export class PosService {
     const limit = Number(query.limit) || 20;
     const where: any = { tenantId };
 
+    if (query.branchId) where.branchId = query.branchId;
     if (query.status) where.status = query.status;
     if (query.from && query.to) where.createdAt = Between(new Date(query.from), new Date(query.to));
     else if (query.from) where.createdAt = MoreThanOrEqual(new Date(query.from));
@@ -125,7 +126,22 @@ export class PosService {
       order: { createdAt: 'DESC' },
     });
 
-    return { items, total, page, limit, totalPages: Math.ceil(total / limit) || 1 };
+    const saleItems = items.length
+      ? await this.saleItemRepo.find({ where: { tenantId, saleId: In(items.map((sale) => sale.id)) } })
+      : [];
+    const itemsBySale = new Map<string, SaleItem[]>();
+    for (const item of saleItems) {
+      const current = itemsBySale.get(item.saleId || '') || [];
+      current.push(item);
+      itemsBySale.set(item.saleId || '', current);
+    }
+    return {
+      items: items.map((sale) => ({ ...sale, items: itemsBySale.get(sale.id) || [] })),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit) || 1,
+    };
   }
 
   async findOne(id: string, tenantId?: string): Promise<any> {
