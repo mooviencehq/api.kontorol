@@ -22,6 +22,14 @@ export class OnlineStoreConfig {
   themeColor?: string;
   @Column({ type: 'text', nullable: true })
   logoUrl?: string;
+  @Column({ type: 'text', nullable: true })
+  coverImageUrl?: string;
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  accentColor?: string;
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  fontFamily?: string;
+  @Column({ type: 'json', nullable: true })
+  cms?: any;
   @Column({ type: 'varchar', length: 255, nullable: true, default: 'NGN' })
   currency?: string;
   @Column({ type: 'json', nullable: true })

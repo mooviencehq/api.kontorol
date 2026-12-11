@@ -354,6 +354,7 @@ export class OrdersService {
   async updateStatus(id: string, dto: UpdateOrderStatusDto, tenantId?: string, userId?: string): Promise<any> {
     switch (dto.status) {
       case 'ready':
+      case 'processing':
         return this.markReady(id, dto, tenantId);
       case 'fulfilled':
         return this.markFulfilled(id, dto, tenantId, userId);
@@ -383,6 +384,7 @@ export class OrdersService {
   }
 
   async markReady(id: string, _dto: any = {}, tenantId?: string): Promise<any> {
+    let notificationId: string | null = null;
     const order = await this.dataSource.transaction(async (manager) => {
       const record = await manager.getRepository(Order).findOne({
         where: { id, tenantId },
@@ -392,9 +394,12 @@ export class OrdersService {
       if (TERMINAL_STATUSES.includes(record.status) || ['fulfilled', 'shipped', 'delivered'].includes(record.status)) {
         throw new ConflictException(`Cannot mark a ${record.status} order as ready`);
       }
-      record.status = 'ready';
-      return manager.save(record);
+      record.status = 'processing';
+      await manager.save(record);
+      notificationId = await this.orderStatusEmailService.enqueue(manager, record, record.status);
+      return record;
     });
+    if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
     return { record: order };
   }
 

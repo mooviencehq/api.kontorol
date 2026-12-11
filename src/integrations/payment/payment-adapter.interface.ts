@@ -23,6 +23,7 @@ export interface PaymentAdapter {
     callbackUrl?: string;
     reference?: string;
     metadata?: Record<string, any>;
+    paymentMethods?: string[];
   }): Promise<PaymentInitializeResult>;
 
   verifyTransaction(reference: string): Promise<PaymentVerifyResult>;

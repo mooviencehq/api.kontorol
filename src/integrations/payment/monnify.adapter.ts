@@ -22,6 +22,7 @@ export class MonnifyAdapter implements PaymentAdapter {
     callbackUrl?: string;
     reference?: string;
     metadata?: Record<string, any>;
+    paymentMethods?: string[];
   }): Promise<PaymentInitializeResult> {
     const contractCode = await this.setting('MONNIFY_CONTRACT_CODE');
     if (!contractCode) throw new ServiceUnavailableException('Monnify contract code is not configured');
@@ -45,7 +46,11 @@ export class MonnifyAdapter implements PaymentAdapter {
         currencyCode: params.currency || 'NGN',
         contractCode,
         redirectUrl: params.callbackUrl,
-        paymentMethods: ['CARD', 'ACCOUNT_TRANSFER'],
+        paymentMethods: params.paymentMethods?.includes('ACCOUNT_TRANSFER') && params.paymentMethods?.length === 1
+          ? ['ACCOUNT_TRANSFER']
+          : params.paymentMethods?.includes('CARD') && params.paymentMethods?.length === 1
+            ? ['CARD']
+            : ['CARD', 'ACCOUNT_TRANSFER'],
         metadata: params.metadata,
       }),
     });

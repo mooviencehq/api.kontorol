@@ -19,6 +19,17 @@ export class OnlineStoreConfigDto {
   logoUrl?: string;
   @IsOptional()
   @IsString()
+  coverImageUrl?: string;
+  @IsOptional()
+  @IsString()
+  accentColor?: string;
+  @IsOptional()
+  @IsString()
+  fontFamily?: string;
+  @IsOptional()
+  cms?: any;
+  @IsOptional()
+  @IsString()
   domain?: string;
   @IsOptional()
   @IsString()
