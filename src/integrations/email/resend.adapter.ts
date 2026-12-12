@@ -22,6 +22,9 @@ export class ResendAdapter implements EmailAdapter {
       (await this.platformConfig.get('EMAIL_FROM')) ||
       this.config.get<string>('EMAIL_FROM') ||
       'Kontorol <noreply@kontorol.com>';
+    const safeFrom = /@kontorol\.app(?:>|$)/i.test(from)
+      ? 'Kontorol <noreply@kontorol.com>'
+      : from;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
     try {
@@ -34,7 +37,7 @@ export class ResendAdapter implements EmailAdapter {
           ...(message.idempotencyKey ? { 'Idempotency-Key': message.idempotencyKey } : {}),
         },
         body: JSON.stringify({
-          from,
+          from: safeFrom,
           to: Array.isArray(message.to) ? message.to : [message.to],
           subject: message.subject,
           html: message.html,
