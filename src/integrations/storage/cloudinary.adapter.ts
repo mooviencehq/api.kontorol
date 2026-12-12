@@ -29,14 +29,18 @@ export class CloudinaryAdapter implements StorageAdapter {
     resourceType?: string;
     publicId?: string;
   }): Promise<StorageUploadResult> {
+    const cloudName = await this.cloudName();
+    const apiKey = await this.apiKey();
+    const apiSecret = await this.apiSecret();
+    if (!cloudName) throw new Error('Cloudinary cloud name is not configured');
+    if (!apiKey) throw new Error('Cloudinary API key is not configured');
+    if (!apiSecret) throw new Error('Cloudinary API secret is not configured');
+
     const timestamp = Math.floor(Date.now() / 1000);
     const signParams: Record<string, string | number> = { timestamp };
     if (params.folder) signParams.folder = params.folder;
     if (params.publicId) signParams.public_id = params.publicId;
     const signature = await this.sign(signParams);
-    const cloudName = await this.cloudName();
-    const apiKey = await this.apiKey();
-
     const resourceType = params.resourceType || 'image';
     const url = `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`;
 
@@ -48,9 +52,25 @@ export class CloudinaryAdapter implements StorageAdapter {
     if (params.folder) form.append('folder', params.folder);
     if (params.publicId) form.append('public_id', params.publicId);
 
-    const res = await fetch(url, { method: 'POST', body: form });
-    const json: any = await res.json();
-    if (!res.ok) throw new Error(json?.error?.message || 'Cloudinary upload failed');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    let res: Response;
+    let json: any;
+    try {
+      res = await fetch(url, { method: 'POST', body: form, signal: controller.signal });
+      const text = await res.text();
+      try { json = text ? JSON.parse(text) : {} } catch { json = {} }
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('Cloudinary upload timed out');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (!res.ok) {
+      throw new Error(`Cloudinary ${res.status}: ${json?.error?.message || 'Upload failed'}`);
+    }
     return {
       url: json.secure_url,
       publicId: json.public_id,

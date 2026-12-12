@@ -23,6 +23,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { BusinessRole } from '../../core/roles/roles.enum';
+import { Public } from '../../common/decorators/public.decorator';
 
 interface AuthUser {
   userId: string;
@@ -121,5 +122,18 @@ export class StorageController {
   async provider() {
     const provider = await this.service.getProviderName();
     return { status: 'success', message: 'Active storage provider', data: { provider }, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('status')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  async status() {
+    const status = await this.service.getConfigurationStatus();
+    return {
+      status: 'success',
+      message: 'Storage provider status retrieved',
+      data: status,
+      meta: { timestamp: new Date().toISOString() },
+    };
   }
 }
