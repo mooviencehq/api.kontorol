@@ -161,7 +161,8 @@ export class AuthService {
     const tenantId = user.tenantId;
 
     if (!user.emailVerified) {
-      await this.issueOtp(email, 'email_verification');
+      const delivery = await this.issueOtp(email, 'email_verification');
+      return { userId: user.id, email: user.email, tenantId, emailSent: delivery.sent, emailDeliveryError: delivery.error };
     }
 
     return { userId: user.id, email: user.email, tenantId };
@@ -523,8 +524,7 @@ export class AuthService {
     const user = await this.userRepo.findOne({ where: { email: email.toLowerCase().trim() } });
     if (!user || user.emailVerified) return false;
 
-    await this.issueOtp(user.email, 'email_verification');
-    return true;
+    return this.issueOtp(user.email, 'email_verification');
   }
 
   // ─── Profile ──────────────────────────────────────────────────────────
@@ -603,19 +603,18 @@ export class AuthService {
 
     const { subject, html, text } = buildOtpEmail(code, purpose, OTP_TTL_MINUTES);
 
+    let deliveryError: string | undefined;
     try {
       await this.emailService.send({ to: email, subject, html, text });
     } catch (error) {
-      // Do not leak delivery failures to the caller; surface them in logs only.
-      this.logger.warn(
-        `Failed to send ${purpose} email to ${email}: ${(error as Error).message}`,
-      );
+      deliveryError = (error as Error).message;
+      this.logger.warn(`Failed to send ${purpose} email to ${email}: ${deliveryError}`);
     }
 
     if (this.configService.get('NODE_ENV') !== 'production') {
       this.logger.log(`[DEV] OTP for ${email} (${purpose}): ${code}`);
     }
-    return code;
+    return { code, sent: !deliveryError, error: deliveryError };
   }
 
   private async consumeOtp(

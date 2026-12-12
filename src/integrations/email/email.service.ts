@@ -25,7 +25,15 @@ export class EmailService {
 
   async getConfigurationError(): Promise<string | null> {
     const adapter = await this.getAdapter();
-    if (adapter.name === 'smtp') return 'SMTP email delivery is not implemented';
+    if (adapter.name === 'smtp') {
+      const host = (await this.platformConfig.get('SMTP_HOST')) || this.config.get<string>('SMTP_HOST', '');
+      const user = (await this.platformConfig.get('SMTP_USER')) || this.config.get<string>('SMTP_USER', '');
+      const password = (await this.platformConfig.get('SMTP_PASSWORD')) || this.config.get<string>('SMTP_PASSWORD', '');
+      if (!host.trim()) return 'SMTP host is not configured';
+      if (!user.trim()) return 'SMTP user is not configured';
+      if (!password.trim()) return 'SMTP password is not configured';
+      return null;
+    }
     const apiKey =
       (await this.platformConfig.get('RESEND_API_KEY')) ||
       this.config.get<string>('RESEND_API_KEY', '');

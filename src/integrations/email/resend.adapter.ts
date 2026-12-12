@@ -16,25 +16,48 @@ export class ResendAdapter implements EmailAdapter {
 
   async send(message: EmailMessage): Promise<{ id: string; provider: string }> {
     const apiKey = await this.apiKey();
-    const from = message.from || (await this.platformConfig.get('EMAIL_FROM')) || this.config.get<string>('EMAIL_FROM', 'Kontorol <no-reply@kontorol.app>');
-    const res = await fetch(`${this.baseUrl}/emails`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        ...(message.idempotencyKey ? { 'Idempotency-Key': message.idempotencyKey } : {}),
-      },
-      body: JSON.stringify({
-        from,
-        to: Array.isArray(message.to) ? message.to : [message.to],
-        subject: message.subject,
-        html: message.html,
-        text: message.text,
-        reply_to: message.replyTo,
-      }),
-    });
-    const json: any = await res.json();
-    if (!res.ok) throw new Error(json?.message || 'Resend send failed');
-    return { id: json.id, provider: this.name };
+    if (!apiKey?.trim()) throw new Error('Resend API key is not configured');
+    const from =
+      message.from ||
+      (await this.platformConfig.get('EMAIL_FROM')) ||
+      this.config.get<string>('EMAIL_FROM') ||
+      'Kontorol <noreply@kontorol.com>';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const res = await fetch(`${this.baseUrl}/emails`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          ...(message.idempotencyKey ? { 'Idempotency-Key': message.idempotencyKey } : {}),
+        },
+        body: JSON.stringify({
+          from,
+          to: Array.isArray(message.to) ? message.to : [message.to],
+          subject: message.subject,
+          html: message.html,
+          text: message.text,
+          reply_to: message.replyTo,
+        }),
+      });
+      const responseText = await res.text();
+      let json: any = null;
+      try { json = responseText ? JSON.parse(responseText) : null } catch { json = null }
+      if (!res.ok) {
+        const detail = json?.message || json?.error || responseText || 'Resend send failed';
+        throw new Error(`Resend ${res.status}: ${detail}`);
+      }
+      if (!json?.id) throw new Error('Resend returned no email id');
+      return { id: json.id, provider: this.name };
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('Resend request timed out');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 }

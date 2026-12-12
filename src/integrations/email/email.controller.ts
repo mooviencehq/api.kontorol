@@ -14,6 +14,7 @@ import { RequestIdInterceptor } from '../../common/interceptors/request-id.inter
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { ValidationPipe } from '@nestjs/common';
+import { Public } from '../../common/decorators/public.decorator';
 
 @Controller('email')
 @ApiTags('Email')
@@ -37,6 +38,31 @@ export class EmailController {
   @ApiOperation({ summary: 'Get active email provider' })
   async provider() {
     const provider = await this.service.getProviderName();
-    return { status: 'success', message: 'Active email provider', data: { provider }, meta: { timestamp: new Date().toISOString() } };
+    const configurationError = await this.service.getConfigurationError();
+    return {
+      status: 'success',
+      message: 'Active email provider',
+      data: { provider, configured: !configurationError, configurationError },
+      meta: { timestamp: new Date().toISOString() },
+    };
+  }
+
+  @Get('status')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Get safe email provider configuration status' })
+  async status() {
+    const provider = await this.service.getProviderName();
+    const configurationError = await this.service.getConfigurationError();
+    return {
+      status: 'success',
+      message: 'Email provider status retrieved',
+      data: {
+        provider,
+        configured: !configurationError,
+        configurationError,
+      },
+      meta: { timestamp: new Date().toISOString() },
+    };
   }
 }

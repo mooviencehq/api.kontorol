@@ -79,11 +79,15 @@ export class AuthController {
 
     return {
       status: 'success' as const,
-      message: 'Registration successful. Please check your email to verify your account.',
+      message: result.emailSent
+        ? 'Registration successful. Please check your email to verify your account.'
+        : 'Registration successful, but the verification email could not be sent. Use Resend verification code.',
       data: {
         userId: result.userId,
         email: result.email,
         requiresEmailVerification: true,
+        emailSent: result.emailSent,
+        emailDeliveryError: result.emailDeliveryError,
       },
     };
   }
@@ -502,8 +506,12 @@ export class AuthController {
 
     return {
       status: 'success' as const,
-      message: 'Verification email sent',
-      data: { requiresAction: true },
+      message: result.sent ? 'Verification email sent' : 'Verification code created but email delivery failed',
+      data: {
+        requiresAction: true,
+        emailSent: result.sent,
+        emailDeliveryError: result.error,
+      },
     };
   }
 
