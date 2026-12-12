@@ -58,6 +58,9 @@ export class CreatePosDto {
   paymentMethod?: string;
   @IsOptional()
   @IsString()
+  paymentReference?: string;
+  @IsOptional()
+  @IsString()
   status?: string;
   @IsOptional()
   @IsUUID()

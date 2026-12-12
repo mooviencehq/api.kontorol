@@ -16,6 +16,8 @@ interface AuthUser {
   userId: string;
   tenantId?: string;
   branchId?: string;
+  /** Outlet selected for this request, validated by TenantContextInterceptor. */
+  activeBranchId?: string;
 }
 
 @ApiTags('Point of sale')
@@ -33,7 +35,7 @@ export class PosController {
   @ApiCreatedResponse({ description: 'Sale recorded' })
   @HttpCode(HttpStatus.CREATED)
   async create(@Body(ValidationPipe) dto: CreatePosDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.create(dto, user.tenantId, user.branchId, user.userId);
+    const result = await this.service.create(dto, user.tenantId, user.activeBranchId || user.branchId, user.userId);
     return { status: 'success', message: 'Sale recorded', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -112,7 +114,7 @@ export class PosController {
   @ApiOperation({ summary: "Today's sales summary" })
   @ApiOkResponse({ description: 'Summary' })
   async todaySummary(@CurrentUser() user: AuthUser) {
-    const result = await this.service.todaySummary(user.tenantId, user.branchId);
+    const result = await this.service.todaySummary(user.tenantId, user.activeBranchId || user.branchId);
     return { status: 'success', message: 'Summary retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -122,7 +124,7 @@ export class PosController {
   @ApiOperation({ summary: 'Reconcile the cash drawer against cash sales' })
   @HttpCode(HttpStatus.OK)
   async reconcile(@Body(ValidationPipe) dto: ReconcileDrawerDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.reconcileDrawer(dto, user.tenantId, user.branchId);
+    const result = await this.service.reconcileDrawer(dto, user.tenantId, user.activeBranchId || user.branchId);
     return { status: 'success', message: 'Drawer reconciled', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 

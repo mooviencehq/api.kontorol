@@ -75,11 +75,12 @@ export class AuthService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 12);
-    const roles = [dto.role || BusinessRole.BUSINESS_OWNER];
-    const isPlatformRole =
-      roles[0] === BusinessRole.PLATFORM_ADMIN ||
-      roles[0] === BusinessRole.SUPPORT_AGENT ||
-      roles[0] === BusinessRole.BILLING_ADMIN;
+    // Public sign-up only ever creates a business owner with their own tenant.
+    // Platform staff (admin, support, billing) and tenant staff are created by
+    // an authenticated admin or owner, never through this endpoint, so the
+    // client-supplied role is ignored.
+    const roles = [BusinessRole.BUSINESS_OWNER];
+    const isPlatformRole = false;
 
     const userId = uuidv4();
 

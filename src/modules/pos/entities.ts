@@ -27,6 +27,8 @@ export class Sale {
   total?: number;
   @Column({ type: 'varchar', length: 255, nullable: true })
   paymentMethod?: string;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  paymentReference?: string;
   @Column({ default: 'active' })
   status: string;
   @Column({ type: 'uuid', nullable: true })
