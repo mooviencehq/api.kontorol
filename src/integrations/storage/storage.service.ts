@@ -30,4 +30,22 @@ export class StorageService {
   async delete(publicId: string) {
     return (await this.getAdapter()).delete(publicId);
   }
+
+  async getConfigurationStatus(): Promise<{ provider: string; configured: boolean; configurationError: string | null }> {
+    const provider = await this.getProviderName();
+    if (provider !== 'cloudinary') {
+      return {
+        provider,
+        configured: false,
+        configurationError: 'Cloudflare R2 adapter is not implemented',
+      };
+    }
+    const cloudName = (await this.platformConfig.get('CLOUDINARY_CLOUD_NAME')) || this.config.get<string>('CLOUDINARY_CLOUD_NAME', '');
+    const apiKey = (await this.platformConfig.get('CLOUDINARY_API_KEY')) || this.config.get<string>('CLOUDINARY_API_KEY', '');
+    const apiSecret = (await this.platformConfig.get('CLOUDINARY_API_SECRET')) || this.config.get<string>('CLOUDINARY_API_SECRET', '');
+    if (!cloudName) return { provider, configured: false, configurationError: 'Cloudinary cloud name is not configured' };
+    if (!apiKey) return { provider, configured: false, configurationError: 'Cloudinary API key is not configured' };
+    if (!apiSecret) return { provider, configured: false, configurationError: 'Cloudinary API secret is not configured' };
+    return { provider, configured: true, configurationError: null };
+  }
 }
