@@ -39,10 +39,11 @@ export class EmailController {
   async provider() {
     const provider = await this.service.getProviderName();
     const configurationError = await this.service.getConfigurationError();
+    const sender = await this.service.getEffectiveSender();
     return {
       status: 'success',
       message: 'Active email provider',
-      data: { provider, configured: !configurationError, configurationError },
+      data: { provider, configured: !configurationError, configurationError, sender },
       meta: { timestamp: new Date().toISOString() },
     };
   }
@@ -54,6 +55,7 @@ export class EmailController {
   async status() {
     const provider = await this.service.getProviderName();
     const configurationError = await this.service.getConfigurationError();
+    const sender = await this.service.getEffectiveSender();
     return {
       status: 'success',
       message: 'Email provider status retrieved',
@@ -61,6 +63,7 @@ export class EmailController {
         provider,
         configured: !configurationError,
         configurationError,
+        sender,
       },
       meta: { timestamp: new Date().toISOString() },
     };

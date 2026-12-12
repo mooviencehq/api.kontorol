@@ -40,6 +40,27 @@ export class EmailService {
     return apiKey.trim() ? null : 'Resend API key is not configured';
   }
 
+  async getEffectiveSender(): Promise<string> {
+    const adapter = await this.getAdapter();
+    if (adapter.name === 'smtp') {
+      return (
+        (await this.platformConfig.get('SMTP_FROM')) ||
+        (await this.platformConfig.get('EMAIL_FROM')) ||
+        this.config.get<string>('SMTP_FROM') ||
+        this.config.get<string>('EMAIL_FROM') ||
+        (await this.platformConfig.get('SMTP_USER')) ||
+        this.config.get<string>('SMTP_USER', '')
+      );
+    }
+    const configured =
+      (await this.platformConfig.get('EMAIL_FROM')) ||
+      this.config.get<string>('EMAIL_FROM') ||
+      'Kontorol <noreply@kontorol.com>';
+    return /@kontorol\.app(?:>|$)/i.test(configured)
+      ? 'Kontorol <noreply@kontorol.com>'
+      : configured;
+  }
+
   async send(message: EmailMessage) {
     const adapter = await this.getAdapter();
     return adapter.send(message);
