@@ -11,6 +11,13 @@ import { Sale, SaleItem } from './entities';
 import { Product } from '../product/entities/product.entity';
 import { StockTransaction } from '../product/entities/stock-transaction.entity';
 import { CreatePosDto, UpdatePosDto, RefundPosDto, PosQueryDto } from './pos.dto';
+import { Customer, CustomerLedger } from '../customers/entities';
+import { Branch } from '../../tenant/entities/tenant.entity';
+import { PaymentService } from '../../integrations/payment/payment.service';
+import { boundedLineDiscount, computeTotals, resolveTaxRate, roundMoney } from '../../common/pricing';
+import { EntityManager } from 'typeorm';
+import { BusinessSettings } from '../settings/entities';
+import { dayBounds, rangeEnd } from '../../common/dates';
 
 interface SaleLine {
   productId?: string;
@@ -30,6 +37,7 @@ export class PosService {
     @InjectRepository(SaleItem) private saleItemRepo: Repository<SaleItem>,
     @InjectRepository(Product) private productRepo: Repository<Product>,
     private dataSource: DataSource,
+    private paymentService: PaymentService,
   ) {}
 
   // ─── Sales ────────────────────────────────────────────────────────────
@@ -41,71 +49,177 @@ export class PosService {
   async create(dto: CreatePosDto, tenantId?: string, branchId?: string, userId?: string): Promise<any> {
     if (!tenantId) throw new BadRequestException('Tenant context is required');
 
-    const status = dto.status || 'completed';
+    const status = dto.status === 'held' ? 'held' : 'completed';
     const items = dto.items || [];
-    let lines: SaleLine[] = [];
+    if (!items.length) throw new BadRequestException('Add at least one item to the sale');
 
-    if (items.length > 0) {
-      lines = await this.buildLines(items, tenantId, branchId);
+    const outletId = await this.resolveOutlet(tenantId, branchId);
+    const lines = await this.buildLines(items, tenantId, outletId);
+    const taxRate = await resolveTaxRate(this.dataSource.manager, tenantId, outletId);
+    const totals = computeTotals(lines.map((l) => l.total), dto.discount, taxRate);
+    const method = String(dto.paymentMethod || 'cash').trim();
+    const isCredit = /credit|on.?account/i.test(method);
+    const isGateway = /paystack|monnify|online|card.?link|gateway/i.test(method);
+
+    let customer: Customer | null = null;
+    if (dto.customerId) {
+      customer = await this.dataSource.getRepository(Customer).findOne({ where: { id: dto.customerId, tenantId } });
+      if (!customer) throw new NotFoundException('Customer not found for this business');
+    }
+    if (isCredit && status === 'completed') {
+      if (!customer) throw new BadRequestException('Select a customer to sell on credit');
+      const nextBalance = roundMoney(Number(customer.balance || 0) + totals.total);
+      if (nextBalance > Number(customer.creditLimit || 0)) {
+        throw new BadRequestException(
+          `${customer.name || 'This customer'} would exceed their credit limit of ${Number(customer.creditLimit || 0)}`,
+        );
+      }
     }
 
-    const subtotal = items.length > 0 ? this.round(lines.reduce((s, l) => s + l.total, 0)) : Number(dto.subtotal || 0);
-    const tax = Number(dto.tax || 0);
-    const discount = Number(dto.discount || 0);
-    const total = items.length > 0 ? this.round(subtotal + tax - discount) : Number(dto.total || subtotal + tax - discount);
+    // Gateway payments must be verified with the provider before the sale is
+    // recorded, and the amount paid must match the server-computed total.
+    let paymentReference = dto.paymentReference?.trim();
+    if (isGateway && status === 'completed') {
+      if (!paymentReference) throw new BadRequestException('A payment reference is required for card payments');
+      const duplicate = await this.saleRepo.findOne({ where: { tenantId, paymentReference } as any });
+      if (duplicate) throw new ConflictException('This payment has already been used for another sale');
+      const payment = await this.paymentService.verifyTransaction(paymentReference).catch((err) => {
+        throw new BadRequestException(`Could not verify the payment: ${err?.message || err}`);
+      });
+      if (payment.status !== 'success') throw new BadRequestException('The card payment has not been completed');
+      if (Math.abs(Number(payment.amount) - totals.total) > 0.009) {
+        throw new BadRequestException(
+          `Amount paid (${payment.amount}) does not match the sale total (${totals.total})`,
+        );
+      }
+    }
 
     const saleId = uuidv4();
-    const receiptNumber = dto.receiptNumber || (await this.nextReceiptNumber(tenantId));
+    const receiptNumber = await this.nextReceiptNumber(tenantId);
 
     const sale = this.saleRepo.create({
       id: saleId,
       tenantId,
-      branchId,
+      branchId: outletId,
       receiptNumber,
-      customerId: dto.customerId,
-      customerName: dto.customerName,
-      subtotal,
-      tax,
-      discount,
-      total,
-      paymentMethod: dto.paymentMethod,
+      customerId: customer?.id,
+      customerName: customer?.name || dto.customerName,
+      subtotal: totals.subtotal,
+      tax: totals.tax,
+      discount: totals.discount,
+      total: totals.total,
+      paymentMethod: method,
+      paymentReference,
       status,
-      cashierId: dto.cashierId || userId,
+      cashierId: userId,
       cashierName: dto.cashierName,
       notes: dto.notes,
       heldAt: status === 'held' ? new Date() : undefined,
-    });
+    } as any) as unknown as Sale;
 
     await this.dataSource.transaction(async (manager) => {
       await manager.save(sale);
-
-      if (lines.length > 0) {
-        await manager.save(
-          lines.map((l) =>
-            manager.create(SaleItem, {
-              id: uuidv4(),
-              tenantId,
-              branchId,
-              saleId,
-              productId: l.productId,
-              productName: l.productName,
-              sku: l.sku,
-              quantity: l.quantity,
-              unitPrice: l.unitPrice,
-              discount: l.discount,
-              total: l.total,
-              status: 'active',
-            }),
-          ),
-        );
-      }
+      await manager.save(
+        lines.map((l) =>
+          manager.create(SaleItem, {
+            id: uuidv4(),
+            tenantId,
+            branchId: outletId,
+            saleId,
+            productId: l.productId,
+            productName: l.productName,
+            sku: l.sku,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            discount: l.discount,
+            total: l.total,
+            status: 'active',
+          }),
+        ),
+      );
 
       if (status !== 'held') {
-        await this.applyStock(manager, lines, tenantId, branchId, saleId, 'stock_out', userId);
+        await this.applyStock(manager, lines, tenantId, outletId, saleId, 'stock_out', userId);
+        await this.postCustomerEffects(manager, sale, customer, isCredit, userId);
       }
     });
 
-    return this.findOne(saleId);
+    return this.findOne(saleId, tenantId);
+  }
+
+  /**
+   * Credit sales go on the customer's ledger; every completed sale to a known
+   * customer earns loyalty points (1 point per 100 of the total).
+   */
+  private async postCustomerEffects(
+    manager: EntityManager,
+    sale: Sale,
+    customer: Customer | null,
+    isCredit: boolean,
+    userId?: string,
+  ): Promise<void> {
+    if (!customer) return;
+    const fresh = await manager.findOne(Customer, { where: { id: customer.id }, lock: { mode: 'pessimistic_write' } });
+    if (!fresh) return;
+    const total = Number(sale.total || 0);
+    if (isCredit) {
+      fresh.balance = roundMoney(Number(fresh.balance || 0) + total);
+      await manager.save(
+        manager.create(CustomerLedger, {
+          id: uuidv4(),
+          tenantId: sale.tenantId,
+          customerId: fresh.id,
+          type: 'sale',
+          amount: total,
+          balanceAfter: fresh.balance,
+          reason: `Credit sale ${sale.receiptNumber}`,
+          reference: sale.receiptNumber,
+          createdBy: userId,
+        }),
+      );
+    }
+    fresh.loyaltyPoints = Number(fresh.loyaltyPoints || 0) + Math.floor(total / 100);
+    await manager.save(fresh);
+  }
+
+  /** Undo credit and loyalty effects when a sale is refunded or returned. */
+  private async reverseCustomerEffects(manager: EntityManager, sale: Sale, userId?: string): Promise<void> {
+    if (!sale.customerId || sale.status === 'held') return;
+    const customer = await manager.findOne(Customer, { where: { id: sale.customerId }, lock: { mode: 'pessimistic_write' } });
+    if (!customer) return;
+    const total = Number(sale.total || 0);
+    if (/credit|on.?account/i.test(sale.paymentMethod || '')) {
+      customer.balance = roundMoney(Number(customer.balance || 0) - total);
+      await manager.save(
+        manager.create(CustomerLedger, {
+          id: uuidv4(),
+          tenantId: sale.tenantId,
+          customerId: customer.id,
+          type: 'refund',
+          amount: -total,
+          balanceAfter: customer.balance,
+          reason: `Reversal of credit sale ${sale.receiptNumber}`,
+          reference: sale.receiptNumber,
+          createdBy: userId,
+        }),
+      );
+    }
+    customer.loyaltyPoints = Math.max(0, Number(customer.loyaltyPoints || 0) - Math.floor(total / 100));
+    await manager.save(customer);
+  }
+
+  /** The outlet a sale belongs to: the selected one, or the business's primary outlet. */
+  private async resolveOutlet(tenantId: string, branchId?: string): Promise<string> {
+    const branches = this.dataSource.getRepository(Branch);
+    if (branchId) {
+      const branch = await branches.findOne({ where: { id: branchId, tenantId } });
+      if (!branch) throw new BadRequestException('Outlet does not belong to this business');
+      return branch.id;
+    }
+    const primary = (await branches.findOne({ where: { tenantId, isPrimary: true } as any }))
+      || (await branches.findOne({ where: { tenantId }, order: { createdAt: 'ASC' } as any }));
+    if (!primary) throw new BadRequestException('Create an outlet before recording sales');
+    return primary.id;
   }
 
   async findAll(query: PosQueryDto = {}, tenantId?: string): Promise<any> {
@@ -115,9 +229,9 @@ export class PosService {
 
     if (query.branchId) where.branchId = query.branchId;
     if (query.status) where.status = query.status;
-    if (query.from && query.to) where.createdAt = Between(new Date(query.from), new Date(query.to));
+    if (query.from && query.to) where.createdAt = Between(new Date(query.from), rangeEnd(query.to));
     else if (query.from) where.createdAt = MoreThanOrEqual(new Date(query.from));
-    else if (query.to) where.createdAt = LessThanOrEqual(new Date(query.to));
+    else if (query.to) where.createdAt = LessThanOrEqual(rangeEnd(query.to));
 
     const [items, total] = await this.saleRepo.findAndCount({
       where,
@@ -158,25 +272,11 @@ export class PosService {
       throw new ConflictException(`Cannot edit a ${sale.status} sale`);
     }
 
-    const editable = [
-      'receiptNumber',
-      'customerId',
-      'customerName',
-      'tax',
-      'discount',
-      'paymentMethod',
-      'notes',
-      'cashierId',
-      'cashierName',
-    ];
+    // Money fields are fixed once a sale is recorded; corrections go through
+    // refunds/returns so stock and the books stay consistent.
+    const editable = ['customerName', 'notes', 'cashierName'];
     for (const key of editable) {
       if ((dto as any)[key] !== undefined) (sale as any)[key] = (dto as any)[key];
-    }
-
-    if (dto.tax !== undefined || dto.discount !== undefined) {
-      sale.total = this.round(
-        Number(sale.subtotal || 0) + Number(sale.tax || 0) - Number(sale.discount || 0),
-      );
     }
 
     return this.saleRepo.save(sale);
@@ -184,6 +284,9 @@ export class PosService {
 
   async remove(id: string, tenantId?: string): Promise<void> {
     const sale = await this.findSaleOrFail(id, tenantId);
+    if (sale.status !== 'held') {
+      throw new ConflictException('Only held sales can be deleted; refund or return a completed sale instead');
+    }
     await this.dataSource.transaction(async (manager) => {
       await manager.delete(SaleItem, { saleId: sale.id });
       await manager.remove(Sale, sale);
@@ -262,6 +365,7 @@ export class PosService {
 
     await this.dataSource.transaction(async (manager) => {
       await this.applyStock(manager, restock, sale.tenantId!, sale.branchId, sale.id, 'stock_in', userId);
+      await this.reverseCustomerEffects(manager, sale, userId);
       sale.status = 'refunded';
       sale.refundedAt = new Date();
       sale.notes = dto.reason ? `${sale.notes ? sale.notes + ' | ' : ''}Refund: ${dto.reason}` : sale.notes;
@@ -293,6 +397,7 @@ export class PosService {
 
     await this.dataSource.transaction(async (manager) => {
       await this.applyStock(manager, restock, sale.tenantId!, sale.branchId, sale.id, 'stock_in', userId);
+      await this.reverseCustomerEffects(manager, sale, userId);
       sale.status = 'returned';
       await manager.save(sale);
     });
@@ -305,10 +410,8 @@ export class PosService {
   async todaySummary(tenantId?: string, branchId?: string): Promise<any> {
     if (!tenantId) throw new BadRequestException('Tenant context is required');
 
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(start);
-    end.setDate(end.getDate() + 1);
+    const settings = await this.dataSource.getRepository(BusinessSettings).findOne({ where: { tenantId } });
+    const { start, end, date } = dayBounds(new Date(), settings?.timezone || 'Africa/Lagos');
 
     const sales = await this.saleRepo.find({
       where: { tenantId, ...(branchId ? { branchId } : {}), createdAt: Between(start, end) } as any,
@@ -360,7 +463,7 @@ export class PosService {
     const cashTotal = byMethod['cash']?.total || 0;
 
     return {
-      date: start.toISOString().slice(0, 10),
+      date,
       salesCount: completed.length,
       heldCount: held.length,
       refundedCount: refunded.length,
@@ -401,37 +504,41 @@ export class PosService {
   }
 
   private async buildLines(
-    items: { productId: string; quantity: number; unitPrice?: number; discount?: number; productName?: string; sku?: string }[],
+    items: { productId: string; quantity: number; discount?: number }[],
     tenantId: string,
     branchId?: string,
   ): Promise<SaleLine[]> {
-    const products = await this.productRepo.find({
-      where: { tenantId, ...(branchId ? { branchId } : {}) } as any,
-    });
+    const ids = [...new Set(items.map((item) => item.productId))];
+    const products = await this.productRepo.find({ where: { tenantId, id: In(ids) } as any });
     const byId = new Map(products.map((p) => [p.id, p]));
     const lines: SaleLine[] = [];
 
     for (const item of items) {
       const product = byId.get(item.productId);
-      if (!product) {
-        throw new NotFoundException(`Product ${item.productId} not found for this tenant/branch`);
+      if (!product) throw new NotFoundException(`Product ${item.productId} not found for this business`);
+      if (product.isActive === false) throw new ConflictException(`${product.name} is inactive and cannot be sold`);
+      if (branchId && product.branchId && product.branchId !== branchId) {
+        throw new BadRequestException(`${product.name} is not stocked at this outlet`);
       }
-      if (product.stockQty < item.quantity) {
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity < 1) throw new BadRequestException(`Invalid quantity for ${product.name}`);
+      if (product.stockQty < quantity) {
         throw new ConflictException(
-          `Insufficient stock for ${product.name}. Available: ${product.stockQty}, requested: ${item.quantity}`,
+          `Insufficient stock for ${product.name}. Available: ${product.stockQty}, requested: ${quantity}`,
         );
       }
 
-      const unitPrice = Number(item.unitPrice ?? product.sellingPrice ?? 0);
-      const discount = Number(item.discount || 0);
+      // Price always comes from the product record, never from the client.
+      const unitPrice = roundMoney(Number(product.sellingPrice ?? 0));
+      const discount = boundedLineDiscount(item.discount, unitPrice, quantity, product.name);
       lines.push({
         productId: product.id,
-        productName: product.name || item.productName,
-        sku: product.sku || item.sku,
-        quantity: item.quantity,
+        productName: product.name,
+        sku: product.sku,
+        quantity,
         unitPrice,
         discount,
-        total: this.round(unitPrice * item.quantity - discount),
+        total: roundMoney(unitPrice * quantity - discount),
       });
     }
 
