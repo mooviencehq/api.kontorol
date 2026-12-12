@@ -240,3 +240,37 @@ export class UnmatchBankTransactionDto {
   @MaxLength(2000)
   note?: string;
 }
+
+export class CreateWalletWithdrawalDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsPositive()
+  amount: number;
+
+  @IsString()
+  @MaxLength(255)
+  bankName: string;
+
+  @IsString()
+  @MaxLength(255)
+  accountName: string;
+
+  @IsString()
+  @MaxLength(100)
+  accountNumber: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  note?: string;
+}
+
+export class UpdateWalletWithdrawalDto {
+  @IsIn(['pending', 'approved', 'processing', 'paid', 'rejected'])
+  status: 'pending' | 'approved' | 'processing' | 'paid' | 'rejected';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  note?: string;
+}

@@ -14,7 +14,7 @@ import {
   CreateBankStatementDto, CreateBankTransactionDto, CreateFinanceDto,
   CreateJournalEntryDto, FinanceQueryDto, FinanceReportQueryDto,
   MatchBankTransactionDto, UnmatchBankTransactionDto, UpdateFinanceDto,
-  UpdateJournalEntryDto,
+  UpdateJournalEntryDto, CreateWalletWithdrawalDto, UpdateWalletWithdrawalDto,
 } from './finance.dto';
 
 interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
@@ -59,6 +59,35 @@ export class FinanceController {
   async summary(@Query(ValidationPipe) query: FinanceReportQueryDto, @CurrentUser() user: AuthUser) {
     const result = await this.service.summary(query, user.tenantId);
     return { status: 'success', message: 'Summary retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('wallet')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT, BusinessRole.AUDITOR)
+  @Permissions('financialDashboard', 'expenses.view')
+  async wallet(@CurrentUser() user: AuthUser) {
+    const result = await this.service.getWallet(user.tenantId);
+    return { status: 'success', message: 'Wallet retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('wallet/withdrawals')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.create', 'financialDashboard')
+  @HttpCode(HttpStatus.CREATED)
+  async requestWithdrawal(@Body(ValidationPipe) dto: CreateWalletWithdrawalDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.requestWithdrawal(dto, user.tenantId, user.userId);
+    return { status: 'success', message: 'Withdrawal request submitted', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Put('wallet/withdrawals/:id/status')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @Permissions('expenses.edit', 'financialDashboard')
+  async updateWithdrawalStatus(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(ValidationPipe) dto: UpdateWalletWithdrawalDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.service.updateWithdrawalStatus(id, dto, user.tenantId, user.userId);
+    return { status: 'success', message: 'Withdrawal status updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get('expenses/by-category')

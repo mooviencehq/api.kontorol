@@ -29,6 +29,13 @@ import { ValidationPipe } from '@nestjs/common';
 import { TenantCreateDto, TenantUpdateDto, BranchCreateDto, BranchUpdateDto, InviteUserDto, UpdateUserRoleDto } from './dto/tenant.dto';
 import { ApiResponseDto } from '../common/dto/api-response.dto';
 
+interface AuthUser {
+  userId: string;
+  tenantId?: string;
+  branchId?: string;
+  roles?: BusinessRole[];
+}
+
 @ApiTags('Tenants')
 @ApiBearerAuth()
 @UseInterceptors(RequestIdInterceptor, TransformInterceptor)
@@ -100,7 +107,7 @@ export class TenantController {
   }
 
   @Get(':id')
-  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
+  @Roles(...BUSINESS_ROLES, BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
   @Permissions('tenant.view')
   @ApiOperation({ summary: 'Get tenant by ID' })
   @ApiOkResponse({ description: 'Tenant details' })
@@ -148,7 +155,7 @@ export class TenantController {
   }
 
   @Post()
-  @Roles(BusinessRole.PLATFORM_ADMIN)
+  @Roles(...BUSINESS_ROLES, BusinessRole.PLATFORM_ADMIN)
   @Permissions('tenant.manage')
   @ApiOperation({ summary: 'Create a new tenant' })
   @ApiCreatedResponse({ description: 'Tenant created' })
@@ -372,14 +379,17 @@ export class TenantController {
   // ─── Notifications ─────────────────────────────────────────────────────
 
   @Get(':id/notifications')
-  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
-  @Permissions('notifications.view')
+  @Roles(...BUSINESS_ROLES, BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
   @ApiOperation({ summary: 'Get notifications for a tenant' })
   @ApiOkResponse({ description: 'Notifications with pagination' })
-  async getNotifications(@Param('id', ParseUUIDPipe) tenantId: string, @Query() query: { userId?: string; page?: number; limit?: number; unreadOnly?: boolean }) {
+  async getNotifications(
+    @Param('id', ParseUUIDPipe) tenantId: string,
+    @Query() query: { userId?: string; page?: number; limit?: number; unreadOnly?: boolean },
+    @CurrentUser() user: AuthUser,
+  ) {
     // In production, fetch notifications for a specific user
     const notifications = await this.tenantService.getNotifications(
-      query.userId || 'system',
+      query.userId || user.userId,
       tenantId,
       { page: query.page || 1, limit: query.limit || 20, unreadOnly: query.unreadOnly === true },
     );
@@ -402,12 +412,11 @@ export class TenantController {
   }
 
   @Get(':id/notifications/unread-count')
-  @Roles(BusinessRole.PLATFORM_ADMIN)
-  @Permissions('notifications.view')
+  @Roles(...BUSINESS_ROLES, BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
   @ApiOperation({ summary: 'Get unread notification count for a user' })
   @ApiOkResponse({ description: 'Unread count' })
-  async getUnreadCount(@Param('id', ParseUUIDPipe) tenantId: string, @Query('userId') userId: string) {
-    const count = await this.tenantService.getUnreadCount(userId, tenantId);
+  async getUnreadCount(@Param('id', ParseUUIDPipe) tenantId: string, @Query('userId') userId: string, @CurrentUser() user: AuthUser) {
+    const count = await this.tenantService.getUnreadCount(userId || user.userId, tenantId);
 
     return {
       status: 'success' as const,
@@ -417,8 +426,7 @@ export class TenantController {
   }
 
   @Post(':id/notifications/:notificationId/read')
-  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
-  @Permissions('notifications.view')
+  @Roles(...BUSINESS_ROLES, BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
   @ApiOperation({ summary: 'Mark notification as read' })
   @ApiOkResponse({ description: 'Notification marked as read' })
   @HttpCode(HttpStatus.OK)
@@ -432,8 +440,7 @@ export class TenantController {
   }
 
   @Post(':id/notifications/read-all')
-  @Roles(BusinessRole.PLATFORM_ADMIN)
-  @Permissions('notifications.view')
+  @Roles(...BUSINESS_ROLES, BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT)
   @ApiOperation({ summary: 'Mark all notifications as read for a user' })
   @ApiOkResponse({ description: 'All notifications marked as read' })
   @HttpCode(HttpStatus.OK)
