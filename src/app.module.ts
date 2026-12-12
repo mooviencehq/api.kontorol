@@ -52,6 +52,7 @@ import { AddFinanceReportWorkflows1796196200000 } from './database/migrations/17
 import { AddTeamOutletPermissions1796196300000 } from './database/migrations/1796196300000-add-team-outlet-permissions';
 import { AddOrderPosCheckoutLinks1796196400000 } from './database/migrations/1796196400000-add-order-pos-checkout-links';
 import { AddProductActiveStatus1796196500000 } from './database/migrations/1796196500000-add-product-active-status';
+import { CreateWalletWithdrawals1796196600000 } from './database/migrations/1796196600000-create-wallet-withdrawals';
 
 @Module({
   imports: [
@@ -88,6 +89,7 @@ import { AddProductActiveStatus1796196500000 } from './database/migrations/17961
           AddTeamOutletPermissions1796196300000,
           AddOrderPosCheckoutLinks1796196400000,
           AddProductActiveStatus1796196500000,
+          CreateWalletWithdrawals1796196600000,
         ],
         migrationsRun: configService.get('NODE_ENV') === 'production',
         logging: configService.get('NODE_ENV') === 'development',

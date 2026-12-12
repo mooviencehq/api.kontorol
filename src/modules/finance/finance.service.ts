@@ -4,14 +4,15 @@ import { EntityManager, Repository, Between, MoreThanOrEqual, LessThanOrEqual } 
 import { v4 as uuidv4 } from 'uuid';
 import {
   BankReconciliationAudit, BankStatement, BankTransaction, Expense, Income,
-  JournalEntry, JournalEntryLine,
+  JournalEntry, JournalEntryLine, WalletWithdrawal,
 } from './entities';
+import { Tenant } from '../../tenant/entities/tenant.entity';
 import { Sale } from '../pos/entities';
 import {
   CreateBankStatementDto, CreateBankTransactionDto, CreateFinanceDto,
   CreateJournalEntryDto, FinanceQueryDto, FinanceReportQueryDto,
   MatchBankTransactionDto, UnmatchBankTransactionDto, UpdateFinanceDto,
-  UpdateJournalEntryDto,
+  UpdateJournalEntryDto, CreateWalletWithdrawalDto, UpdateWalletWithdrawalDto,
 } from './finance.dto';
 
 @Injectable()
@@ -25,6 +26,8 @@ export class FinanceService {
     @InjectRepository(BankStatement) private bankStatementRepo: Repository<BankStatement>,
     @InjectRepository(BankTransaction) private bankTransactionRepo: Repository<BankTransaction>,
     @InjectRepository(BankReconciliationAudit) private reconciliationAuditRepo: Repository<BankReconciliationAudit>,
+    @InjectRepository(WalletWithdrawal) private withdrawalRepo: Repository<WalletWithdrawal>,
+    @InjectRepository(Tenant) private tenantRepo: Repository<Tenant>,
   ) {}
 
   async createJournalEntry(dto: CreateJournalEntryDto, tenantId?: string, branchId?: string, userId?: string) {
@@ -308,6 +311,88 @@ export class FinanceService {
     return this.reconciliationAuditRepo.find({
       where: { transactionId: id, tenantId },
       order: { createdAt: 'ASC' },
+    });
+  }
+
+  async getWallet(tenantId?: string) {
+    this.requireTenant(tenantId);
+    const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
+    if (!tenant) throw new NotFoundException('Business wallet not found');
+    const withdrawals = await this.withdrawalRepo.find({
+      where: { tenantId },
+      order: { createdAt: 'DESC' },
+      take: 50,
+    });
+    return {
+      availableBalance: this.round(Number(tenant.balance || 0)),
+      pendingBalance: this.round(Number(tenant.pendingBalance || 0)),
+      currency: tenant.currency || 'NGN',
+      withdrawals,
+    };
+  }
+
+  async requestWithdrawal(dto: CreateWalletWithdrawalDto, tenantId?: string, userId?: string) {
+    this.requireTenant(tenantId);
+    const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
+    if (!tenant) throw new NotFoundException('Business wallet not found');
+    const amount = this.round(dto.amount);
+    const available = this.round(Number(tenant.balance || 0));
+    if (amount > available) {
+      throw new BadRequestException(`Withdrawal amount exceeds available balance of ${available}`);
+    }
+    return this.tenantRepo.manager.transaction(async (manager) => {
+      const withdrawal = await manager.getRepository(WalletWithdrawal).save(
+        manager.getRepository(WalletWithdrawal).create({
+          tenantId,
+          requestedBy: userId,
+          amount,
+          bankName: dto.bankName.trim(),
+          accountName: dto.accountName.trim(),
+          accountNumber: dto.accountNumber.trim(),
+          status: 'pending',
+          note: dto.note?.trim(),
+        }),
+      );
+      tenant.balance = this.round(available - amount);
+      tenant.pendingBalance = this.round(Number(tenant.pendingBalance || 0) + amount);
+      await manager.save(tenant);
+      return withdrawal;
+    });
+  }
+
+  async updateWithdrawalStatus(
+    id: string,
+    dto: UpdateWalletWithdrawalDto,
+    tenantId?: string,
+    userId?: string,
+  ) {
+    this.requireTenant(tenantId);
+    return this.tenantRepo.manager.transaction(async (manager) => {
+      const withdrawalRepo = manager.getRepository(WalletWithdrawal);
+      const withdrawal = await withdrawalRepo.findOne({ where: { id, tenantId } });
+      if (!withdrawal) throw new NotFoundException('Withdrawal request not found');
+      const previous = withdrawal.status;
+      withdrawal.status = dto.status;
+      withdrawal.note = dto.note?.trim() || withdrawal.note;
+      withdrawal.processedBy = userId;
+      withdrawal.processedAt = new Date();
+      await withdrawalRepo.save(withdrawal);
+
+      if (previous !== 'paid' && dto.status === 'paid') {
+        const tenant = await manager.findOne(Tenant, { where: { id: tenantId } });
+        if (tenant) {
+          tenant.pendingBalance = this.round(Math.max(0, Number(tenant.pendingBalance || 0) - this.round(Number(withdrawal.amount))));
+          await manager.save(tenant);
+        }
+      } else if (previous !== 'rejected' && dto.status === 'rejected') {
+        const tenant = await manager.findOne(Tenant, { where: { id: tenantId } });
+        if (tenant) {
+          tenant.balance = this.round(Number(tenant.balance || 0) + this.round(Number(withdrawal.amount)));
+          tenant.pendingBalance = this.round(Math.max(0, Number(tenant.pendingBalance || 0) - this.round(Number(withdrawal.amount))));
+          await manager.save(tenant);
+        }
+      }
+      return withdrawal;
     });
   }
 

@@ -383,8 +383,14 @@ export class OnlineStoreService {
       }),
     }, tenant.id, branch.id);
 
+    if (paymentMethod === 'cash_on_delivery') {
+      await this.ordersService.update(order.id, { paymentStatus: 'unpaid', paymentMethod: 'cod' }, tenant.id);
+      return { ...order, paymentStatus: 'cod', orderNumber: order.orderNumber };
+    }
+
     const frontendUrl = this.appConfig.get<string>('FRONTEND_URL') ||
-      (this.appConfig.get('NODE_ENV') === 'production' ? '' : '');
+      this.appConfig.get<string>('PRODUCTION_FRONTEND_URL') ||
+      (this.appConfig.get('NODE_ENV') === 'production' ? '' : 'http://localhost:3000');
     if (!frontendUrl) {
       throw new ServiceUnavailableException({
         message: 'The order was saved but the payment return URL is not configured',
@@ -393,10 +399,6 @@ export class OnlineStoreService {
     }
     const callbackUrl = new URL(`/store/${encodeURIComponent(tenant.slug)}`, frontendUrl);
     callbackUrl.searchParams.set('orderId', order.id);
-    if (paymentMethod === 'cash_on_delivery') {
-      await this.ordersService.update(order.id, { paymentStatus: 'unpaid', paymentMethod: 'cod' }, tenant.id);
-      return { ...order, paymentStatus: 'cod', orderNumber: order.orderNumber };
-    }
     try {
       const isMonnify = paymentMethod === 'monnify_card' || paymentMethod === 'monnify_transfer';
       const paymentParams: any = {
