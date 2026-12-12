@@ -125,6 +125,7 @@ const PERMISSIONS_BY_ROLE: Record<BusinessRole, string[]> = {
     'audit.logs.view',
 
     'notifications.manage',
+    'notifications.view',
 
     'users.view', 'users.create', 'users.edit', 'users.suspend',
 
@@ -174,6 +175,7 @@ const PERMISSIONS_BY_ROLE: Record<BusinessRole, string[]> = {
 
     'audit.logs.view',
     'notifications.manage',
+    'notifications.view',
 
     'health.check',
   ],
