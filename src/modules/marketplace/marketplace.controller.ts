@@ -10,6 +10,9 @@ import { RequestIdInterceptor } from '../../common/interceptors/request-id.inter
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { MarketplaceService } from './marketplace.service';
+import { Public } from '../../common/decorators/public.decorator';
+import { Headers, Req, RawBodyRequest } from '@nestjs/common';
+import { Request } from 'express';
 import {
   ConnectMarketplaceDto, SyncMarketplaceDto, MapProductsDto, MarketplaceQueryDto,
 } from './marketplace.dto';
@@ -108,6 +111,36 @@ export class MarketplaceController {
   async orders(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
     const result = await this.service.listOrders(id, user.tenantId);
     return { status: 'success', message: 'Marketplace orders retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post(':id/rotate-webhook-secret')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @ApiOperation({ summary: 'Issue a new webhook signing secret (shown once)' })
+  @HttpCode(HttpStatus.OK)
+  async rotate(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const result = await this.service.rotateWebhookSecret(id, user.tenantId);
+    return { status: 'success', message: 'Webhook secret rotated', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  /**
+   * Inbound orders from the marketplace. Public, but every request must carry
+   * an HMAC-SHA256 signature of the raw body made with the integration's
+   * webhook secret (header X-Kontorol-Signature or X-Chowdeck-Signature).
+   */
+  @Post('webhooks/:id')
+  @Public()
+  @ApiOperation({ summary: 'Marketplace order webhook (signed)' })
+  @HttpCode(HttpStatus.OK)
+  async webhook(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: any,
+    @Headers() headers: Record<string, string | undefined>,
+    @Req() request: RawBodyRequest<Request>,
+  ) {
+    const raw = request.rawBody?.toString('utf8') || JSON.stringify(body);
+    const signature = headers['x-kontorol-signature'] || headers['x-chowdeck-signature'] || headers['x-signature'];
+    const result = await this.service.handleWebhook(id, raw, signature, body);
+    return { status: 'success', message: 'Webhook processed', data: result };
   }
 
   @Put(':id')

@@ -1,3 +1,4 @@
+import { rangeEnd } from '../../common/dates';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository, Between, MoreThanOrEqual, LessThanOrEqual } from 'typeorm';
@@ -314,88 +315,6 @@ export class FinanceService {
     });
   }
 
-  async getWallet(tenantId?: string) {
-    this.requireTenant(tenantId);
-    const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
-    if (!tenant) throw new NotFoundException('Business wallet not found');
-    const withdrawals = await this.withdrawalRepo.find({
-      where: { tenantId },
-      order: { createdAt: 'DESC' },
-      take: 50,
-    });
-    return {
-      availableBalance: this.round(Number(tenant.balance || 0)),
-      pendingBalance: this.round(Number(tenant.pendingBalance || 0)),
-      currency: tenant.currency || 'NGN',
-      withdrawals,
-    };
-  }
-
-  async requestWithdrawal(dto: CreateWalletWithdrawalDto, tenantId?: string, userId?: string) {
-    this.requireTenant(tenantId);
-    const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
-    if (!tenant) throw new NotFoundException('Business wallet not found');
-    const amount = this.round(dto.amount);
-    const available = this.round(Number(tenant.balance || 0));
-    if (amount > available) {
-      throw new BadRequestException(`Withdrawal amount exceeds available balance of ${available}`);
-    }
-    return this.tenantRepo.manager.transaction(async (manager) => {
-      const withdrawal = await manager.getRepository(WalletWithdrawal).save(
-        manager.getRepository(WalletWithdrawal).create({
-          tenantId,
-          requestedBy: userId,
-          amount,
-          bankName: dto.bankName.trim(),
-          accountName: dto.accountName.trim(),
-          accountNumber: dto.accountNumber.trim(),
-          status: 'pending',
-          note: dto.note?.trim(),
-        }),
-      );
-      tenant.balance = this.round(available - amount);
-      tenant.pendingBalance = this.round(Number(tenant.pendingBalance || 0) + amount);
-      await manager.save(tenant);
-      return withdrawal;
-    });
-  }
-
-  async updateWithdrawalStatus(
-    id: string,
-    dto: UpdateWalletWithdrawalDto,
-    tenantId?: string,
-    userId?: string,
-  ) {
-    this.requireTenant(tenantId);
-    return this.tenantRepo.manager.transaction(async (manager) => {
-      const withdrawalRepo = manager.getRepository(WalletWithdrawal);
-      const withdrawal = await withdrawalRepo.findOne({ where: { id, tenantId } });
-      if (!withdrawal) throw new NotFoundException('Withdrawal request not found');
-      const previous = withdrawal.status;
-      withdrawal.status = dto.status;
-      withdrawal.note = dto.note?.trim() || withdrawal.note;
-      withdrawal.processedBy = userId;
-      withdrawal.processedAt = new Date();
-      await withdrawalRepo.save(withdrawal);
-
-      if (previous !== 'paid' && dto.status === 'paid') {
-        const tenant = await manager.findOne(Tenant, { where: { id: tenantId } });
-        if (tenant) {
-          tenant.pendingBalance = this.round(Math.max(0, Number(tenant.pendingBalance || 0) - this.round(Number(withdrawal.amount))));
-          await manager.save(tenant);
-        }
-      } else if (previous !== 'rejected' && dto.status === 'rejected') {
-        const tenant = await manager.findOne(Tenant, { where: { id: tenantId } });
-        if (tenant) {
-          tenant.balance = this.round(Number(tenant.balance || 0) + this.round(Number(withdrawal.amount)));
-          tenant.pendingBalance = this.round(Math.max(0, Number(tenant.pendingBalance || 0) - this.round(Number(withdrawal.amount))));
-          await manager.save(tenant);
-        }
-      }
-      return withdrawal;
-    });
-  }
-
   private requireTenant(tenantId?: string): asserts tenantId is string {
     if (!tenantId) throw new BadRequestException('Tenant context is required');
   }
@@ -688,7 +607,7 @@ export class FinanceService {
     if (!from && !to) return null;
     return {
       from: from ? new Date(from) : new Date(0),
-      to: to ? new Date(to) : new Date(),
+      to: to ? rangeEnd(to) : new Date(),
     };
   }
 

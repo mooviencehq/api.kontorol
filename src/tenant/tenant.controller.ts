@@ -306,7 +306,13 @@ export class TenantController {
   @HttpCode(HttpStatus.CREATED)
   async inviteUser(@Param('id', ParseUUIDPipe) tenantId: string, @Body(ValidationPipe) dto: InviteUserDto, @CurrentUser() user: any) {
     this.assertTenantScope(user, tenantId);
-    const result = await this.teamService.invite(dto, tenantId, undefined, user?.userId);
+    const result = await this.teamService.invite(
+      { ...dto, branchIds: (dto as any).branchIds || ((dto as any).outlet ? [(dto as any).outlet] : undefined) },
+      tenantId,
+      (dto as any).outlet,
+      user?.userId,
+      user,
+    );
     return {
       status: 'success' as const,
       message: 'Invitation sent successfully',
@@ -331,7 +337,7 @@ export class TenantController {
   @ApiOkResponse({ description: 'Role updated' })
   @ApiNotFoundResponse({ description: 'User not found' })
   async updateUserRole(@Param('userId', ParseUUIDPipe) userId: string, @Body(ValidationPipe) dto: UpdateUserRoleDto, @CurrentUser() user: any) {
-    const result = await this.teamService.updateRole(userId, dto, user?.tenantId);
+    const result = await this.teamService.updateRole(userId, dto, user?.tenantId, user);
     return {
       status: 'success' as const,
       message: 'User role updated successfully',
@@ -387,9 +393,10 @@ export class TenantController {
     @Query() query: { userId?: string; page?: number; limit?: number; unreadOnly?: boolean },
     @CurrentUser() user: AuthUser,
   ) {
-    // In production, fetch notifications for a specific user
+    this.assertTenantScope(user, tenantId);
+    const isPlatform = (user.roles || []).some((r: string) => ['platform_admin', 'support_agent'].includes(r));
     const notifications = await this.tenantService.getNotifications(
-      query.userId || user.userId,
+      isPlatform && query.userId ? query.userId : user.userId,
       tenantId,
       { page: query.page || 1, limit: query.limit || 20, unreadOnly: query.unreadOnly === true },
     );
@@ -416,7 +423,9 @@ export class TenantController {
   @ApiOperation({ summary: 'Get unread notification count for a user' })
   @ApiOkResponse({ description: 'Unread count' })
   async getUnreadCount(@Param('id', ParseUUIDPipe) tenantId: string, @Query('userId') userId: string, @CurrentUser() user: AuthUser) {
-    const count = await this.tenantService.getUnreadCount(userId || user.userId, tenantId);
+    this.assertTenantScope(user, tenantId);
+    const isPlatform = (user.roles || []).some((r: string) => ['platform_admin', 'support_agent'].includes(r));
+    const count = await this.tenantService.getUnreadCount(isPlatform && userId ? userId : user.userId, tenantId);
 
     return {
       status: 'success' as const,

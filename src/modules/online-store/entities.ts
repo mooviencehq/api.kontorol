@@ -14,6 +14,13 @@ export class OnlineStoreConfig {
   storeName?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })
   domain?: string;
+  /** Custom domains only serve the store after a DNS TXT check proves ownership. */
+  @Column({ type: 'boolean', default: false })
+  domainVerified?: boolean;
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  domainVerificationToken?: string;
+  @Column({ type: 'timestamp', nullable: true })
+  domainVerifiedAt?: Date;
   @Column({ type: 'text', nullable: true })
   description?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })

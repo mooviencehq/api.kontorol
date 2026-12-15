@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { EmailModule } from '../../integrations/email/email.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
@@ -8,7 +9,7 @@ import { Sale, SaleItem } from '../pos/entities';
 import { Expense, Income } from '../finance/entities';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([ReportSnapshot, ReportSchedule, Product, Sale, SaleItem, Expense, Income])],
+  imports: [TypeOrmModule.forFeature([ReportSnapshot, ReportSchedule, Product, Sale, SaleItem, Expense, Income]), EmailModule],
   controllers: [ReportsController],
   providers: [ReportsService],
   exports: [ReportsService],

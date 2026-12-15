@@ -15,6 +15,16 @@ export class MonnifyAdapter implements PaymentAdapter {
     private platformConfig: PlatformConfigService,
   ) {}
 
+  /** True when the contract code and API credentials are all present. */
+  async isConfigured(): Promise<boolean> {
+    const [contract, apiKey, secret] = await Promise.all([
+      this.setting('MONNIFY_CONTRACT_CODE'),
+      this.setting('MONNIFY_API_KEY'),
+      this.setting('MONNIFY_SECRET_KEY'),
+    ]);
+    return Boolean(contract && apiKey && secret);
+  }
+
   async initializeTransaction(params: {
     email: string;
     amount: number;

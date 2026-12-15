@@ -1,3 +1,4 @@
+import { getCachedAccess, setCachedAccess } from '../common/access-cache';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
@@ -244,23 +245,47 @@ export class TokensService {
   /**
    * Load the user behind a JWT, including the tenant needed for scoping.
    */
+  /**
+   * Per-request user lookup for the JWT strategy, cached briefly. Without the
+   * cache every API call made three round-trips to the database before doing
+   * any work. Anything that changes a user's access (suspension, roles,
+   * outlets, tenant status) calls invalidateUser/invalidateTenant.
+   */
+  private readonly inflight = new Map<string, Promise<any>>();
+
   async validateUser(userId: string): Promise<(User & {
     allowedBranchIds: string[] | null;
     outletRestricted: boolean;
     tenantBranchIds: string[];
+    primaryBranchId: string | null;
   }) | null> {
+    const hit = getCachedAccess(userId);
+    if (hit) return hit;
+    const pending = this.inflight.get(userId);
+    if (pending) return pending;
+    const load = this.loadUser(userId)
+      .then((value) => {
+        if (value) setCachedAccess(userId, value);
+        return value;
+      })
+      .finally(() => this.inflight.delete(userId));
+    this.inflight.set(userId, load);
+    return load;
+  }
+
+  private async loadUser(userId: string) {
     const user = await this.userRepo.findOne({
       where: { id: userId },
       relations: ['tenant'],
     });
     if (!user) return null;
 
-    const assignments = user.tenantId
-      ? await this.outletAssignmentRepo.find({ where: { tenantId: user.tenantId, userId: user.id } })
-      : [];
-    const tenantBranches = user.tenantId
-      ? await this.branchRepo.find({ where: { tenantId: user.tenantId }, select: { id: true } })
-      : [];
+    const [assignments, tenantBranches] = user.tenantId
+      ? await Promise.all([
+          this.outletAssignmentRepo.find({ where: { tenantId: user.tenantId, userId: user.id } }),
+          this.branchRepo.find({ where: { tenantId: user.tenantId }, select: { id: true, isPrimary: true, active: true } as any, order: { createdAt: 'ASC' } as any }),
+        ])
+      : [[], []];
     const assignedIds = assignments.length
       ? assignments.map((assignment) => assignment.branchId)
       : user.branchId
@@ -271,6 +296,8 @@ export class TokensService {
       allowedBranchIds: assignedIds,
       outletRestricted: assignedIds !== null,
       tenantBranchIds: tenantBranches.map((branch) => branch.id),
+      // Default outlet for writes when none is chosen: the primary, else the oldest.
+      primaryBranchId: ((tenantBranches as any[]).find((b) => b.isPrimary && b.active !== false) || tenantBranches[0])?.id || null,
     });
   }
 

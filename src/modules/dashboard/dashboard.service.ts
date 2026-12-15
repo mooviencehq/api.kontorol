@@ -1,3 +1,4 @@
+import { rangeEnd } from '../../common/dates';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, MoreThanOrEqual, LessThanOrEqual, In } from 'typeorm';
@@ -98,7 +99,7 @@ export class DashboardService {
     if (!tenantId) throw new BadRequestException('Tenant context is required');
 
     const days = Number(query.days) || 7;
-    const to = query.to ? new Date(query.to) : new Date();
+    const to = query.to ? rangeEnd(query.to) : new Date();
     const from = query.from ? new Date(query.from) : new Date(to.getTime() - days * 24 * 60 * 60 * 1000);
 
     const rows = await this.saleRepo
@@ -171,7 +172,7 @@ export class DashboardService {
     if (!from && !to) return null;
     return {
       from: from ? new Date(from) : new Date(0),
-      to: to ? new Date(to) : new Date(),
+      to: to ? rangeEnd(to) : new Date(),
     };
   }
 

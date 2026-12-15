@@ -1,3 +1,4 @@
+import { invalidateTenantAccess } from "../../common/access-cache";
 import { Injectable, NotFoundException, ConflictException, BadRequestException } from "@nestjs/common";
 import { CommandBus, QueryBus } from "@nestjs/cqrs";
 import { CreateBusinessCommand } from "./commands/create-business.command";
@@ -13,6 +14,8 @@ import { Repository } from "typeorm";
 import { v4 as uuidv4 } from "uuid";
 import { getPlanDefinition, normalizePlanName, PLAN_CATALOGUE, PlanName } from "../../core/plans/plans";
 import { CompleteBusinessOnboardingDto } from "./dto/create-business.dto";
+import { SubscriptionPayment } from "./entities/subscription-payment.entity";
+import { PaymentService } from "../../integrations/payment/payment.service";
 
 @Injectable()
 export class BusinessService {
@@ -24,6 +27,8 @@ export class BusinessService {
     @InjectRepository(AuditLog) private auditLogRepo: Repository<AuditLog>,
     @InjectRepository(Branch) private branchRepo: Repository<Branch>,
     @InjectRepository(User) private userRepo: Repository<User>,
+    @InjectRepository(SubscriptionPayment) private subscriptionPaymentRepo: Repository<SubscriptionPayment>,
+    private paymentService: PaymentService,
   ) {}
 
   /** Current branch and team-member counts for plan enforcement. */
@@ -39,7 +44,12 @@ export class BusinessService {
     return this.queryDispatcher.execute(new GetBusinessQuery(id, slug));
   }
 
-  async updateSettings(tenantId: string, settings: UpdateBusinessDto, userId?: string): Promise<Tenant> {
+  async updateSettings(tenantId: string, settings: UpdateBusinessDto, userId?: string, isPlatformStaff = false): Promise<Tenant> {
+    if (!isPlatformStaff) {
+      // Plan and account status are billing/admin decisions, never owner edits.
+      delete (settings as any).plan;
+      delete (settings as any).status;
+    }
     const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
     if (!tenant) throw new NotFoundException("Business not found");
     const updates: Partial<Tenant> = {};
@@ -69,6 +79,7 @@ export class BusinessService {
       if (p) { p.metadata = JSON.stringify({ ...JSON.parse(p.metadata || "{}"), posSettings: settings.posSettings }); await this.profileRepo.save(p); }
     }
     await this.tenantRepo.update(tenantId, updates);
+    invalidateTenantAccess(tenantId);
     return this.tenantRepo.findOne({ where: { id: tenantId } });
   }
 
@@ -178,6 +189,7 @@ export class BusinessService {
         active: true,
       });
       await branches.save(outlet);
+      invalidateTenantAccess(tenantId);
 
       return { business: tenant, profile, outlet };
     });
@@ -205,27 +217,110 @@ export class BusinessService {
     };
   }
 
-  async changePlan(tenantId: string, planName: PlanName): Promise<any> {
+  /**
+   * Plan change. Platform staff can set any plan directly. An owner can move to
+   * a free plan immediately, but a paid plan starts a checkout and only takes
+   * effect once the payment is verified (see confirmPlanPayment).
+   */
+  async changePlan(
+    tenantId: string,
+    planName: PlanName,
+    actor: { userId?: string; email?: string; roles?: string[] } = {},
+  ): Promise<any> {
     const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
     if (!tenant) throw new NotFoundException("Business not found");
     const next = getPlanDefinition(normalizePlanName(planName));
+    await this.assertPlanFits(tenantId, next.name);
+    const isPlatformStaff = (actor.roles || []).some((r) => ["platform_admin", "billing_admin"].includes(r));
+
+    if (isPlatformStaff || next.price === 0) {
+      await this.applyPlan(tenant, next.name, actor.userId || "system", null);
+      return { ...(await this.getPlanOverview(tenantId)), requiresPayment: false };
+    }
+    if (next.price === null) {
+      throw new BadRequestException("The Enterprise plan is priced per contract. Contact sales to switch.");
+    }
+
+    const email = actor.email || tenant.email;
+    if (!email) throw new BadRequestException("Add a business email before paying for a plan");
+    const reference = `SUB-${tenantId.slice(0, 8)}-${Date.now()}`;
+    const frontendUrl = process.env.FRONTEND_URL || process.env.PRODUCTION_FRONTEND_URL || "http://localhost:3000";
+    const callbackUrl = new URL(`/workspace/${encodeURIComponent(tenant.slug)}/dashboard/settings`, frontendUrl);
+    callbackUrl.searchParams.set("tab", "plan");
+    callbackUrl.searchParams.set("planRef", reference);
+
+    const payment = await this.paymentService.initializeTransactionForProvider("paystack", {
+      email,
+      amount: next.price,
+      currency: "NGN",
+      reference,
+      callbackUrl: callbackUrl.toString(),
+      metadata: { type: "subscription", tenantId, plan: next.name },
+    });
+    await this.subscriptionPaymentRepo.save(this.subscriptionPaymentRepo.create({
+      tenantId, reference: payment.reference, plan: next.name, amount: next.price,
+      currency: "NGN", provider: "paystack", status: "pending", requestedBy: actor.userId,
+    }));
+    return {
+      ...(await this.getPlanOverview(tenantId)),
+      requiresPayment: true,
+      checkout: { authorizationUrl: payment.authorizationUrl, reference: payment.reference, plan: next.name, amount: next.price },
+    };
+  }
+
+  /** Verify a plan checkout with the provider and apply it once. Safe to call repeatedly. */
+  async confirmPlanPayment(reference: string, tenantId?: string): Promise<any> {
+    const record = await this.subscriptionPaymentRepo.findOne({ where: { reference } });
+    if (!record || (tenantId && record.tenantId !== tenantId)) throw new NotFoundException("Plan payment not found");
+    if (record.status === "paid") return { ...(await this.getPlanOverview(record.tenantId)), paymentStatus: "paid" };
+
+    const result = await this.paymentService.verifyTransactionForProvider("paystack", reference);
+    if (result.status !== "success") {
+      if (result.status === "failed") { record.status = "failed"; await this.subscriptionPaymentRepo.save(record); }
+      return { ...(await this.getPlanOverview(record.tenantId)), paymentStatus: result.status };
+    }
+    if (Math.abs(Number(result.amount) - Number(record.amount)) > 0.009 || String(result.currency).toUpperCase() !== record.currency) {
+      throw new BadRequestException("The verified payment does not match the plan price");
+    }
+
+    // Claim the record atomically so a webhook and a browser verify can't both apply it.
+    const claimed = await this.subscriptionPaymentRepo.update(
+      { id: record.id, status: "pending" } as any,
+      { status: "paid", paidAt: new Date() },
+    );
+    if (claimed.affected) {
+      const tenant = await this.tenantRepo.findOne({ where: { id: record.tenantId } });
+      if (tenant) await this.applyPlan(tenant, record.plan as PlanName, record.requestedBy || "system", reference);
+    }
+    return { ...(await this.getPlanOverview(record.tenantId)), paymentStatus: "paid" };
+  }
+
+  private async assertPlanFits(tenantId: string, plan: PlanName) {
+    const next = getPlanDefinition(plan);
     const { branches: branchCount, users: userCount } = await this.getUsage(tenantId);
     const limitsOk = (next.limits.branches === null || branchCount <= next.limits.branches) && (next.limits.users === null || userCount <= next.limits.users);
-    if (!limitsOk) throw new BadRequestException("This plan does not support the current number of outlets or team members. Upgrade not allowed.");
+    if (!limitsOk) throw new BadRequestException("This plan does not support the current number of outlets or team members.");
+  }
+
+  private async applyPlan(tenant: Tenant, plan: PlanName, userId: string, reference: string | null) {
+    const next = getPlanDefinition(plan);
     const previous = tenant.plan;
+    const base = tenant.subscriptionEndsAt && new Date(tenant.subscriptionEndsAt) > new Date() && previous === next.name
+      ? new Date(tenant.subscriptionEndsAt).getTime()
+      : Date.now();
     tenant.plan = next.name;
     tenant.trial = false;
     tenant.status = "Active";
     tenant.active = true;
-    tenant.subscriptionEndsAt = new Date(Date.now() + next.cycleDays * 24 * 60 * 60 * 1000);
+    invalidateTenantAccess(tenant.id);
+    tenant.subscriptionEndsAt = new Date(base + next.cycleDays * 24 * 60 * 60 * 1000);
     await this.tenantRepo.save(tenant);
     await this.auditLogRepo.save(this.auditLogRepo.create({
-      id: uuidv4(), tenantId, userId: tenant.ownerId || "system",
-      action: "SUBSCRIPTION_PLAN_CHANGED", entityType: "tenant", entityId: tenantId,
+      id: uuidv4(), tenantId: tenant.id, userId,
+      action: "SUBSCRIPTION_PLAN_CHANGED", entityType: "tenant", entityId: tenant.id,
       description: "Changed plan from " + previous + " to " + next.name,
-      changes: JSON.stringify({ from: previous, to: next.name, price: next.price }), success: true,
+      changes: JSON.stringify({ from: previous, to: next.name, price: next.price, reference }), success: true,
     }));
-    return this.getPlanOverview(tenantId);
   }
 
   async listAll(): Promise<Tenant[]> {

@@ -14,6 +14,10 @@ import { StockTransaction } from '../product/entities/stock-transaction.entity';
 import { Sale, SaleItem } from '../pos/entities';
 import { Income } from '../finance/entities';
 import { OrderStatusEmailService } from './order-status-email.service';
+import { EventBus } from '@nestjs/cqrs';
+import { OnlineOrderPaidEvent, OrderPlacedEvent, OrderStatusChangedEvent } from '../../common/events/payment.events';
+import { boundedLineDiscount, computeTotals, resolveTaxRate } from '../../common/pricing';
+import { rangeEnd } from '../../common/dates';
 import {
   CreateOrdersDto,
   UpdateOrdersDto,
@@ -35,19 +39,30 @@ export class OrdersService {
     @InjectRepository(Product) private productRepo: Repository<Product>,
     private dataSource: DataSource,
     private orderStatusEmailService: OrderStatusEmailService,
+    private eventBus: EventBus,
   ) {}
 
-  async create(dto: CreateOrdersDto, tenantId?: string, branchId?: string, userId?: string): Promise<any> {
+  /**
+   * `options.trustedPrices` is only for server-side callers (online store,
+   * marketplace) that have already priced each line from their own catalogue;
+   * the HTTP controller never sets it.
+   */
+  async create(
+    dto: CreateOrdersDto,
+    tenantId?: string,
+    branchId?: string,
+    userId?: string,
+    options: { trustedPrices?: boolean; skipTax?: boolean } = {},
+  ): Promise<any> {
     if (!tenantId) throw new BadRequestException('Tenant context is required');
 
     const items = dto.items || [];
-    const lines = items.length ? await this.buildLines(items, tenantId, branchId) : [];
-    const subtotal = lines.length
-      ? this.round(lines.reduce((sum, l) => sum + l.total, 0))
-      : Number(dto.subtotal || 0);
-    const tax = Number(dto.tax || 0);
-    const discount = Number(dto.discount || 0);
+    const lines = items.length ? await this.buildLines(items, tenantId, branchId, options.trustedPrices) : [];
+    if (!lines.length) throw new BadRequestException('Add at least one item to the order');
     const deliveryFee = Number(dto.deliveryFee || 0);
+    if (!Number.isFinite(deliveryFee) || deliveryFee < 0) throw new BadRequestException('Delivery fee cannot be negative');
+    const taxRate = options.skipTax ? 0 : await resolveTaxRate(this.dataSource.manager, tenantId, branchId);
+    const { subtotal, tax, discount } = computeTotals(lines.map((l) => l.total), dto.discount, taxRate);
 
     const orderId = uuidv4();
     let notificationId: string | null = null;
@@ -101,7 +116,11 @@ export class OrdersService {
     });
 
     if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
-    return this.findOne(orderId, tenantId);
+    const created = await this.findOne(orderId, tenantId);
+    if (created.channel && created.channel !== 'In-store') {
+      this.eventBus.publish(new OrderPlacedEvent(tenantId, created.id, created.orderNumber, created.channel, Number(created.total || 0)));
+    }
+    return created;
   }
 
   async findAll(query: OrdersQueryDto = {}, tenantId?: string): Promise<any> {
@@ -112,9 +131,9 @@ export class OrdersService {
     if (query.status) where.status = query.status;
     if (query.channel) where.channel = query.channel;
     if (query.search) where.orderNumber = query.search;
-    if (query.from && query.to) where.createdAt = Between(new Date(query.from), new Date(query.to));
+    if (query.from && query.to) where.createdAt = Between(new Date(query.from), rangeEnd(query.to));
     else if (query.from) where.createdAt = MoreThanOrEqual(new Date(query.from));
-    else if (query.to) where.createdAt = LessThanOrEqual(new Date(query.to));
+    else if (query.to) where.createdAt = LessThanOrEqual(rangeEnd(query.to));
 
     const [items, total] = await this.orderRepo.findAndCount({
       where,
@@ -306,6 +325,37 @@ export class OrdersService {
     return { ...order, items };
   }
 
+  /**
+   * Mark an order paid from a provider-verified payment. Checks the amount and
+   * currency, flips unpaid -> paid atomically (so webhook and browser verify
+   * can't double-apply) and publishes OnlineOrderPaidEvent once.
+   */
+  async confirmGatewayPayment(payment: {
+    reference: string; amount: number; currency: string; provider: string;
+  }): Promise<{ order: Order | null; applied: boolean }> {
+    const order = await this.findByPaymentReference(payment.reference);
+    if (!order) return { order: null, applied: false };
+    if (Number(payment.amount).toFixed(2) !== Number(order.total).toFixed(2) ||
+        String(payment.currency).toUpperCase() !== String(order.currency || 'NGN').toUpperCase()) {
+      throw new BadRequestException('Verified payment does not match the linked order');
+    }
+    const result = await this.orderRepo.createQueryBuilder()
+      .update(Order)
+      .set({ paymentStatus: 'paid', status: () => `CASE WHEN status = 'pending' THEN 'confirmed' ELSE status END` } as any)
+      .where('id = :id AND "paymentStatus" <> :paid', { id: order.id, paid: 'paid' })
+      .execute();
+    const applied = Boolean(result.affected);
+    const fresh = await this.orderRepo.findOne({ where: { id: order.id } });
+    if (applied && fresh) {
+      this.eventBus.publish(new OnlineOrderPaidEvent(
+        fresh.tenantId!, fresh.id, fresh.orderNumber || fresh.id, Number(fresh.total || 0), payment.provider, payment.reference,
+      ));
+      const notificationId = await this.orderStatusEmailService.enqueue(this.dataSource.manager, fresh, fresh.status);
+      if (notificationId) await this.orderStatusEmailService.dispatch(notificationId).catch(() => undefined);
+    }
+    return { order: fresh, applied };
+  }
+
   async findByPaymentReference(reference: string): Promise<Order | null> {
     return this.orderRepo.findOne({ where: { paymentReference: reference } });
   }
@@ -320,8 +370,6 @@ export class OrdersService {
       'customerId',
       'customerName',
       'channel',
-      'tax',
-      'discount',
       'paymentStatus',
       'paymentMethod',
       'paymentReference',
@@ -332,10 +380,14 @@ export class OrdersService {
       if ((dto as any)[key] !== undefined) (order as any)[key] = (dto as any)[key];
     }
 
-    if (dto.tax !== undefined || dto.discount !== undefined) {
-      order.total = this.round(
-        Number(order.subtotal || 0) + Number(order.tax || 0) - Number(order.discount || 0) + Number(order.deliveryFee || 0),
-      );
+    // A discount change re-prices the order with the current tax rate; tax
+    // itself is never taken from the client.
+    if (dto.discount !== undefined) {
+      const taxRate = await resolveTaxRate(this.dataSource.manager, order.tenantId!, order.branchId);
+      const totals = computeTotals([Number(order.subtotal || 0)], dto.discount, taxRate, Number(order.deliveryFee || 0));
+      order.discount = totals.discount;
+      order.tax = totals.tax;
+      order.total = totals.total;
     }
 
     return this.orderRepo.save(order);
@@ -380,7 +432,14 @@ export class OrdersService {
       notificationId = await this.orderStatusEmailService.enqueue(manager, order, status);
     });
     if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
+    this.publishStatus(order);
     return order;
+  }
+
+  private publishStatus(order: Order) {
+    this.eventBus.publish(new OrderStatusChangedEvent(
+      order.tenantId!, order.id, order.orderNumber || order.id, order.status, String(order.paymentStatus || ''),
+    ));
   }
 
   async markReady(id: string, _dto: any = {}, tenantId?: string): Promise<any> {
@@ -433,6 +492,7 @@ export class OrdersService {
     });
 
     if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
+    this.publishStatus(order);
     return { record: order };
   }
 
@@ -465,6 +525,7 @@ export class OrdersService {
     });
 
     if (notificationId) await this.orderStatusEmailService.dispatch(notificationId);
+    this.publishStatus(result.order);
     return { record: result.order, restocked: result.restocked };
   }
 
@@ -484,8 +545,9 @@ export class OrdersService {
           .getMany();
         await this.applyStock(manager, this.toLines(items), order, 'stock_in', userId);
       }
+      const wasPaid = order.paymentStatus === 'paid';
       order.status = 'refunded';
-      order.paymentStatus = 'refunded';
+      order.paymentStatus = wasPaid ? 'refunded' : order.paymentStatus;
       if (dto.reason) {
         order.notes = `${order.notes ? order.notes + ' | ' : ''}Refund: ${dto.reason}`;
       }
@@ -493,6 +555,7 @@ export class OrdersService {
       return { order, restocked: shouldRestock };
     });
 
+    this.publishStatus(result.order);
     return { record: result.order, restocked: result.restocked };
   }
 
@@ -554,6 +617,7 @@ export class OrdersService {
     items: { productId?: string; sku?: string; quantity: number; unitPrice?: number; discount?: number; productName?: string }[],
     tenantId: string,
     branchId?: string,
+    trustedPrices = false,
   ) {
     if (items.some((item) => !item.productId && !item.sku?.trim())) {
       throw new BadRequestException('Each order item must include a product ID or SKU');
@@ -577,8 +641,11 @@ export class OrdersService {
       if (branchId && product.branchId && product.branchId !== branchId) {
         throw new BadRequestException(`Product ${product.name} is not available at this outlet`);
       }
-      const unitPrice = Number(item.unitPrice ?? product.sellingPrice ?? 0);
-      const discount = Number(item.discount || 0);
+      // Price always comes from the product record, never from the client.
+      const unitPrice = this.round(Number(trustedPrices && item.unitPrice !== undefined ? item.unitPrice : product.sellingPrice ?? 0));
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity < 1) throw new BadRequestException(`Invalid quantity for ${product.name}`);
+      const discount = boundedLineDiscount(item.discount, unitPrice, quantity, product.name);
       return {
         productId: product.id,
         productName: product.name || item.productName,

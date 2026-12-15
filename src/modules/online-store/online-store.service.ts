@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { promises as dns } from 'dns';
+import { randomBytes } from 'crypto';
+import { PlatformConfigService } from '../platform-config/platform-config.service';
+import { resolveTaxRate } from '../../common/pricing';
+import { Injectable, NotFoundException, BadRequestException, ServiceUnavailableException, ConflictException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ILike, In, IsNull, Repository } from 'typeorm';
@@ -25,6 +29,7 @@ export class OnlineStoreService {
     private readonly missedSalesService: MissedSalesService,
     private readonly paymentService: PaymentService,
     private readonly appConfig: ConfigService,
+    private readonly platformConfig: PlatformConfigService,
   ) {}
 
   async getConfig(tenantId?: string, _branchId?: string): Promise<OnlineStoreConfig> {
@@ -66,9 +71,15 @@ export class OnlineStoreService {
       });
       if (!branch) throw new BadRequestException('Fulfilment outlet must be an active outlet in this business');
     }
+    const protectedKeys = new Set(['id', 'tenantId', 'domain', 'domainVerified', 'domainVerificationToken', 'domainVerifiedAt', 'createdAt', 'updatedAt']);
     for (const [key, value] of Object.entries(dto)) {
-      if (value !== undefined) (config as any)[key] = value;
+      if (value !== undefined && !protectedKeys.has(key)) (config as any)[key] = value;
     }
+    if ((dto as any).domain !== undefined && this.normalizeDomain((dto as any).domain || '') !== (config.domain || '')) {
+      await this.setCustomDomain((dto as any).domain || '', tenantId);
+      return this.getConfig(tenantId);
+    }
+    if ((dto as any).deliveryZones !== undefined) config.deliveryZones = this.normalizeZones((dto as any).deliveryZones);
     return this.configRepo.save(config);
   }
 
@@ -155,51 +166,149 @@ export class OnlineStoreService {
 
   async setDeliveryZones(dto: DeliveryZonesDto, tenantId?: string, _branchId?: string): Promise<OnlineStoreConfig> {
     const config = await this.getConfig(tenantId);
-    config.deliveryZones = dto.zones;
+    config.deliveryZones = this.normalizeZones(dto.zones);
     return this.configRepo.save(config);
   }
 
+  /**
+   * Resolve a storefront by slug, platform subdomain (slug.<root>) or a
+   * verified custom domain.
+   */
   async resolveTenantBySlug(slug: string): Promise<Tenant> {
     const tenant = await this.tenantRepo.findOne({ where: { slug } as any });
     if (tenant) return tenant;
 
     const normalized = this.normalizeDomain(slug);
-    const directTenant = normalized
-      ? await this.tenantRepo.findOne({ where: { slug: normalized } as any })
-      : null;
-    if (directTenant) return directTenant;
+    const roots = [
+      (await this.platformConfig.get('STORE_ROOT_DOMAIN')) || '',
+      'app.kontorol.com',
+      'localhost',
+    ].map((r) => r.toLowerCase().replace(/^\./, '')).filter(Boolean);
+    const root = roots.find((r) => normalized.endsWith(`.${r}`));
+    if (root) {
+      const sub = normalized.slice(0, -(root.length + 1));
+      if (sub && !sub.includes('.')) {
+        const subdomainTenant = await this.tenantRepo.findOne({ where: { slug: sub } as any });
+        if (subdomainTenant) return subdomainTenant;
+      }
+    }
 
-    const subdomain = normalized.endsWith('.app.kontorol.com')
-      ? normalized.replace(/\.app\.kontorol\.com$/, '')
-      : normalized.split('.')[0];
-    const subdomainTenant = subdomain
-      ? await this.tenantRepo.findOne({ where: { slug: subdomain } as any })
+    const config = normalized
+      ? await this.configRepo.createQueryBuilder('config')
+          .where('LOWER(config.domain) IN (:...domains)', { domains: [normalized, `www.${normalized}`] })
+          .andWhere('config.domainVerified = true')
+          .getOne()
       : null;
-    if (subdomainTenant) return subdomainTenant;
-
-    const allConfigs = await this.configRepo.createQueryBuilder('config')
-      .select(['config.id', 'config.tenantId', 'config.domain'])
-      .getMany();
-    const matchingConfig = allConfigs.find((item) =>
-      item.domain && this.normalizeDomain(item.domain) === normalized,
-    );
-    if (matchingConfig?.tenantId) {
-      const domainTenant = await this.tenantRepo.findOne({ where: { id: matchingConfig.tenantId } as any });
+    if (config?.tenantId) {
+      const domainTenant = await this.tenantRepo.findOne({ where: { id: config.tenantId } as any });
       if (domainTenant) return domainTenant;
     }
-    throw new NotFoundException(`Tenant ${slug} not found`);
+    throw new NotFoundException(`Store ${slug} not found`);
+  }
+
+  // ─── Custom domain ────────────────────────────────────────────────────
+
+  async setCustomDomain(domainInput: string, tenantId?: string) {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    const config = await this.getConfig(tenantId);
+    const domain = this.normalizeDomain(domainInput || '');
+    if (!domain) {
+      config.domain = undefined;
+      config.domainVerified = false;
+      config.domainVerificationToken = undefined;
+      config.domainVerifiedAt = undefined;
+      await this.configRepo.save(config);
+      return this.domainStatus(config);
+    }
+    if (!/^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain)) {
+      throw new BadRequestException('Enter a valid domain such as shop.yourbrand.com');
+    }
+    if (/(^|\.)kontorol\.com$/.test(domain)) throw new BadRequestException('Use your own domain, not a Kontorol domain');
+    const taken = await this.configRepo.createQueryBuilder('c')
+      .where('LOWER(c.domain) = :domain AND c.tenantId <> :tenantId AND c.domainVerified = true', { domain, tenantId })
+      .getCount();
+    if (taken) throw new ConflictException('This domain is already connected to another store');
+    if (config.domain !== domain || !config.domainVerificationToken) {
+      config.domain = domain;
+      config.domainVerified = false;
+      config.domainVerifiedAt = undefined;
+      config.domainVerificationToken = randomBytes(16).toString('hex');
+    }
+    await this.configRepo.save(config);
+    return this.domainStatus(config);
+  }
+
+  async verifyCustomDomain(tenantId?: string) {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    const config = await this.getConfig(tenantId);
+    if (!config.domain || !config.domainVerificationToken) throw new BadRequestException('Add a custom domain first');
+    const expected = `kontorol-verify=${config.domainVerificationToken}`;
+    let records: string[] = [];
+    try {
+      records = (await dns.resolveTxt(`_kontorol.${config.domain}`)).map((chunks) => chunks.join(''));
+    } catch {
+      records = [];
+    }
+    const verified = records.includes(expected);
+    let pointsHere: boolean | null = null;
+    const target = (await this.platformConfig.get('STORE_CNAME_TARGET')) || '';
+    if (target) {
+      try {
+        const cnames = await dns.resolveCname(config.domain);
+        pointsHere = cnames.some((c) => c.toLowerCase().replace(/\.$/, '') === target.toLowerCase());
+      } catch {
+        pointsHere = false;
+      }
+    }
+    if (verified) {
+      const taken = await this.configRepo.createQueryBuilder('c')
+        .where('LOWER(c.domain) = :domain AND c.tenantId <> :tenantId AND c.domainVerified = true', { domain: config.domain, tenantId })
+        .getCount();
+      if (taken) throw new ConflictException('This domain is already connected to another store');
+      config.domainVerified = true;
+      config.domainVerifiedAt = new Date();
+      await this.configRepo.save(config);
+    }
+    return {
+      ...(await this.domainStatus(config)),
+      checks: { txtFound: verified, txtRecordsSeen: records.slice(0, 5), cnamePointsHere: pointsHere },
+      message: verified
+        ? 'Domain verified. Your store will load on it once DNS has propagated.'
+        : `We could not find the TXT record yet. DNS changes can take up to an hour.`,
+    };
+  }
+
+  async domainStatus(config: OnlineStoreConfig) {
+    const target = (await this.platformConfig.get('STORE_CNAME_TARGET')) || 'stores.kontorol.com';
+    const root = (await this.platformConfig.get('STORE_ROOT_DOMAIN')) || 'app.kontorol.com';
+    const tenant = config.tenantId ? await this.tenantRepo.findOne({ where: { id: config.tenantId } as any }) : null;
+    return {
+      subdomain: tenant ? `${tenant.slug}.${root}` : null,
+      domain: config.domain || null,
+      verified: Boolean(config.domainVerified),
+      verifiedAt: config.domainVerifiedAt || null,
+      dnsRecords: config.domain && config.domainVerificationToken
+        ? [
+            { type: 'TXT', host: `_kontorol.${config.domain}`, value: `kontorol-verify=${config.domainVerificationToken}`, purpose: 'Proves you own the domain' },
+            { type: 'CNAME', host: config.domain, value: target, purpose: 'Sends visitors to your store' },
+          ]
+        : [],
+    };
   }
 
   async getPublicConfig(tenantSlug: string): Promise<any> {
     const tenant = await this.resolveTenantBySlug(tenantSlug);
-    const config = await this.getConfig(tenant.id);
+    const { domainVerificationToken: _token, ...config } = await this.getConfig(tenant.id);
+    const branch = await this.getFulfilmentBranch(tenant.id, config as OnlineStoreConfig).catch(() => null);
+    const taxRate = await resolveTaxRate(this.configRepo.manager, tenant.id, branch?.id).catch(() => 0);
     return {
       ...config,
+      taxRate,
       cms: {
         layout: 'editorial',
         announcement: '',
         featuredLabel: 'Featured',
-        sections: ['hero', 'featured', 'catalog', 'newsletter'],
+        sections: ['hero', 'featured', 'catalog'],
         footerText: '',
         socialLinks: {},
         seoTitle: config.storeName,
@@ -241,6 +350,7 @@ export class OnlineStoreService {
         id: In(onlineProducts.map((item) => item.productId).filter(Boolean)),
         isOnlineVisible: true,
       },
+      relations: ['category'],
     });
     const productsById = new Map(products.map((product) => [product.id, product]));
     const items = onlineProducts.flatMap((onlineProduct) => {
@@ -256,6 +366,12 @@ export class OnlineStoreService {
         isFeatured: product.isFeatured,
         images: product.images,
         available: Number(product.stockQty) > 0,
+        description: product.description || null,
+        category: (product as any).category?.name || null,
+        // Show the in-store price struck through when the online price is lower.
+        compareAtPrice: Number(product.sellingPrice) > Number(onlineProduct.onlinePrice ?? product.sellingPrice)
+          ? Number(product.sellingPrice)
+          : null,
       }];
     }).sort((a, b) => Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured)));
     const searchTerm = query.search?.trim();
@@ -345,7 +461,10 @@ export class OnlineStoreService {
       throw new BadRequestException('Choose a valid delivery zone and provide a delivery address');
     }
     const requestedPaymentMethod = dto.paymentMethod || 'paystack';
-    const paymentMethod =
+    // Card and transfer go through Monnify when it is configured (so funds can
+    // settle to the merchant's sub-account); otherwise Paystack handles both.
+    const monnifyReady = await this.paymentService.isMonnifyConfigured();
+    let paymentMethod =
       requestedPaymentMethod === 'card' ? 'monnify_card'
       : requestedPaymentMethod === 'transfer' ? 'monnify_transfer'
       : requestedPaymentMethod === 'cod' ? 'cash_on_delivery'
@@ -359,6 +478,9 @@ export class OnlineStoreService {
       (paymentMethod === 'paystack' && enabledMethods.includes('card'));
     if (!enabledMethods.includes(paymentMethod) && !aliasEnabled) {
       throw new BadRequestException('The selected payment method is not enabled for this store');
+    }
+    if (!monnifyReady && (paymentMethod === 'monnify_card' || paymentMethod === 'monnify_transfer')) {
+      paymentMethod = 'paystack';
     }
     const deliveryFee = deliveryZone ? Number(deliveryZone.fee || 0) : 0;
     if (!Number.isFinite(deliveryFee) || deliveryFee < 0) {
@@ -381,7 +503,7 @@ export class OnlineStoreService {
         deliveryZone: deliveryZone?.name,
         deliveryAddress: dto.deliveryAddress,
       }),
-    }, tenant.id, branch.id);
+    }, tenant.id, branch.id, undefined, { trustedPrices: true });
 
     if (paymentMethod === 'cash_on_delivery') {
       await this.ordersService.update(order.id, { paymentStatus: 'unpaid', paymentMethod: 'cod' }, tenant.id);
@@ -425,11 +547,44 @@ export class OnlineStoreService {
       return { ...order, payment };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Payment provider request failed';
+      // Don't leave an unpayable order behind: cancel it so it never shows up
+      // as pending work for the merchant.
+      await this.ordersService.setStatus(order.id, 'cancelled', tenant.id).catch(() => undefined);
       throw new ServiceUnavailableException({
-        message: `Order ${order.orderNumber} was saved but payment setup failed: ${message}`,
+        message: `We couldn't start the payment, so your order was not placed. Please try again. (${message})`,
         orderId: order.id,
       });
     }
+  }
+
+  /** Customer-facing order tracking. The order id is an unguessable UUID shared only with the buyer. */
+  async getPublicOrderStatus(tenantSlug: string, orderId: string): Promise<any> {
+    const tenant = await this.resolveTenantBySlug(tenantSlug);
+    const order = await this.ordersService.findOne(orderId, tenant.id);
+    if (order.channel !== 'Online Store') throw new NotFoundException('Order not found');
+    let details: any = {};
+    try { details = JSON.parse(order.notes || '{}'); } catch { details = {}; }
+    return {
+      id: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
+      paymentStatus: order.paymentStatus,
+      paymentMethod: order.paymentMethod,
+      currency: order.currency || 'NGN',
+      subtotal: Number(order.subtotal || 0),
+      deliveryFee: Number(order.deliveryFee || 0),
+      tax: Number(order.tax || 0),
+      total: Number(order.total || 0),
+      createdAt: order.createdAt,
+      updatedAt: order.updatedAt,
+      customerName: order.customerName,
+      deliveryMode: details.deliveryMode || null,
+      deliveryZone: details.deliveryZone || null,
+      items: (order.items || []).map((i: any) => ({
+        productId: i.productId, productName: i.productName, quantity: Number(i.quantity || 0),
+        unitPrice: Number(i.unitPrice || 0), total: Number(i.total || 0),
+      })),
+    };
   }
 
   async verifyPublicOrderPayment(tenantSlug: string, orderId: string): Promise<any> {
@@ -442,19 +597,41 @@ export class OnlineStoreService {
     const provider = order.paymentMethod === 'monnify_card' || order.paymentMethod === 'monnify_transfer'
       ? 'monnify'
       : 'paystack';
-    const result = provider === 'monnify'
-      ? await this.paymentService.monnifyVerifyTransaction(order.paymentReference)
-      : await this.paymentService.verifyTransaction(order.paymentReference);
+    const result = await this.paymentService.verifyTransactionForProvider(provider, order.paymentReference);
     if (result.status === 'success') {
-      const expectedCurrency = String(config.currency || 'NGN').toUpperCase();
-      if (result.reference !== order.paymentReference ||
-          Number(result.amount).toFixed(2) !== Number(order.total).toFixed(2) ||
-          String(result.currency).toUpperCase() !== expectedCurrency) {
-        throw new BadRequestException('The verified payment amount or currency does not match this order');
+      if (result.reference !== order.paymentReference) {
+        throw new BadRequestException('The verified payment does not match this order');
       }
-      await this.ordersService.update(order.id, { paymentStatus: 'paid' }, tenant.id);
+      await this.ordersService.confirmGatewayPayment({
+        reference: result.reference,
+        amount: Number(result.amount),
+        currency: String(result.currency || config.currency || 'NGN'),
+        provider,
+      });
     }
     return { paymentStatus: result.status, orderId: order.id, provider: result.provider };
+  }
+
+  /**
+   * Accept zones as objects (or a nested list from older clients) and keep only
+   * well-formed ones: a name and a non-negative fee.
+   */
+  normalizeZones(input: any): { id: string; name: string; fee: number; eta?: string }[] {
+    const flat = (Array.isArray(input) ? input : []).flat(3);
+    const seen = new Set<string>();
+    const zones: { id: string; name: string; fee: number; eta?: string }[] = [];
+    for (const zone of flat) {
+      if (!zone || typeof zone !== 'object') continue;
+      const name = String(zone.name || zone.zone || '').trim();
+      const fee = Number(zone.fee ?? zone.price ?? 0);
+      if (!name) continue;
+      if (!Number.isFinite(fee) || fee < 0) throw new BadRequestException(`Delivery fee for ${name} is invalid`);
+      const id = String(zone.id || name.toLowerCase().replace(/[^a-z0-9]+/g, '-')).slice(0, 80);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      zones.push({ id, name, fee: Math.round(fee * 100) / 100, ...(zone.eta ? { eta: String(zone.eta) } : {}) });
+    }
+    return zones;
   }
 
   private normalizeDomain(value: string): string {

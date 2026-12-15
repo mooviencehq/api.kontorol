@@ -1,3 +1,4 @@
+import { invalidateUserAccess, invalidateTenantAccess } from '../../common/access-cache';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
@@ -156,6 +157,7 @@ export class TeamService {
       branchId: outletIds?.[0],
     });
     await this.userRepo.save(user);
+    invalidateUserAccess(user.id);
     if (outletIds?.length) {
       await this.outletAssignmentRepo.save(
         outletIds.map((id: string) => this.outletAssignmentRepo.create({ tenantId: tid, userId: user.id, branchId: id })),
@@ -195,6 +197,7 @@ export class TeamService {
       user.permissionOverrides = null;
     }
     const saved = await this.userRepo.save(user);
+    invalidateUserAccess(user.id);
     return { record: saved };
   }
 
@@ -203,6 +206,7 @@ export class TeamService {
     await this.assertMutationActor(this.tenantUsers(tenantId), actor);
     user.suspended = true;
     const saved = await this.userRepo.save(user);
+    invalidateUserAccess(user.id);
     return { record: saved };
   }
 
@@ -211,6 +215,7 @@ export class TeamService {
     await this.assertMutationActor(this.tenantUsers(tenantId), actor);
     user.suspended = false;
     const saved = await this.userRepo.save(user);
+    invalidateUserAccess(user.id);
     return { record: saved };
   }
 
@@ -235,6 +240,7 @@ export class TeamService {
     }
     if (dto.branchIds) await this.replaceOutlets(user.id, dto.branchIds, this.tenantUsers(tenantId), actor);
     if (dto.branchIds?.length) user.branchId = dto.branchIds[0];
+    invalidateUserAccess(user.id);
     return this.userRepo.save(user);
   }
 
@@ -273,6 +279,7 @@ export class TeamService {
       await assignments.save(uniqueIds.map((branchId) => assignments.create({ tenantId: tid, userId: user.id, branchId })));
       user.branchId = uniqueIds[0];
       await users.save(user);
+      invalidateUserAccess(user.id);
     });
 
     return { branchIds: uniqueIds, allOutlets: false };
@@ -309,6 +316,7 @@ export class TeamService {
 
     user.permissionOverrides = unique;
     await this.userRepo.save(user);
+    invalidateUserAccess(user.id);
     return { rolePermissions: this.permissionService.getAllPermissionsForRoles(user.roles), permissionOverrides: unique, permissions: unique };
   }
 

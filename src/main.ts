@@ -7,6 +7,8 @@ import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { RequestIdInterceptor } from './common/interceptors/request-id.interceptor';
 import { TenantContextInterceptor } from './common/interceptors/tenant-context.interceptor';
+import { AuditInterceptor } from './common/interceptors/audit.interceptor';
+import { DataSource } from 'typeorm';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -49,6 +51,7 @@ async function bootstrap() {
   // Global interceptors
   app.useGlobalInterceptors(new TenantContextInterceptor());
   app.useGlobalInterceptors(new RequestIdInterceptor());
+  app.useGlobalInterceptors(new AuditInterceptor(app.get(DataSource)));
   app.useGlobalInterceptors(new ClassSerializerInterceptor(app.get(Reflector), {
     exposeUnsetFields: true,
   }));

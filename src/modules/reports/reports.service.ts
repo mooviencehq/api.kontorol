@@ -1,6 +1,9 @@
+import { rangeEnd } from '../../common/dates';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
+import { EmailService } from '../../integrations/email/email.service';
+import { dayBounds } from '../../common/dates';
 import { v4 as uuidv4 } from 'uuid';
 import { ReportSchedule, ReportSnapshot } from './entities';
 import { Product } from '../product/entities/product.entity';
@@ -18,7 +21,189 @@ export class ReportsService {
     @InjectRepository(SaleItem) private saleItemRepo: Repository<SaleItem>,
     @InjectRepository(Expense) private expenseRepo: Repository<Expense>,
     @InjectRepository(Income) private incomeRepo: Repository<Income>,
+    private readonly dataSource: DataSource,
+    private readonly email: EmailService,
   ) {}
+
+  // ─── Scheduled delivery ───────────────────────────────────────────────
+
+  /**
+   * Deliver every schedule whose local delivery time has passed for the
+   * current period and that hasn't been delivered in that period yet.
+   * Called by the scheduler every few minutes.
+   */
+  async runDueSchedules(now = new Date()): Promise<number> {
+    const schedules = await this.scheduleRepo.find({ where: { status: 'configured' } as any });
+    let delivered = 0;
+    for (const schedule of schedules) {
+      if (!this.isDue(schedule, now)) continue;
+      try {
+        await this.deliverSchedule(schedule, now);
+        delivered += 1;
+      } catch (error) {
+        schedule.deliveryStatus = 'failed';
+        schedule.lastDeliveryMessage = `Delivery failed: ${(error as Error).message}`.slice(0, 500);
+        schedule.lastDeliveryAt = now;
+        await this.scheduleRepo.save(schedule);
+      }
+    }
+    return delivered;
+  }
+
+  private localParts(at: Date, timeZone: string) {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23',
+    }).formatToParts(at);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
+    return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${get('hour')}:${get('minute')}`, weekday, day: Number(get('day')), month: `${get('year')}-${get('month')}` };
+  }
+
+  private isDue(schedule: ReportSchedule, now: Date): boolean {
+    const tz = schedule.timezone || 'Africa/Lagos';
+    const local = this.localParts(now, tz);
+    if (local.time < (schedule.localTime || '08:00')) return false;
+    if (schedule.recurrence === 'weekly' && local.weekday !== Number(schedule.dayOfWeek ?? 1)) return false;
+    if (schedule.recurrence === 'monthly' && local.day !== Number(schedule.dayOfMonth ?? 1)) return false;
+    if (!schedule.lastDeliveryAt) return true;
+    const last = new Date(schedule.lastDeliveryAt);
+    // Delivered (or generated without email) today already: wait for the next period.
+    if (this.localParts(last, tz).date === local.date && schedule.deliveryStatus !== 'failed') return false;
+    // A failed attempt is retried at most once an hour.
+    if (schedule.deliveryStatus === 'failed') return now.getTime() - last.getTime() > 60 * 60 * 1000;
+    return true;
+  }
+
+  /** Previous full period in the schedule's timezone (yesterday / last 7 days / last month). */
+  private reportPeriod(schedule: ReportSchedule, now: Date) {
+    const tz = schedule.timezone || 'Africa/Lagos';
+    const today = dayBounds(now, tz);
+    const days = schedule.recurrence === 'daily' ? 1 : schedule.recurrence === 'weekly' ? 7 : 30;
+    const from = new Date(today.start.getTime() - days * 24 * 60 * 60 * 1000);
+    return { from: from.toISOString(), to: new Date(today.start.getTime() - 1).toISOString() };
+  }
+
+  async deliverSchedule(schedule: ReportSchedule, now = new Date()) {
+    const period = this.reportPeriod(schedule, now);
+    const query = { ...(schedule.params || {}), ...period };
+    const data = await this.runReport(schedule.reportType, query, schedule.tenantId);
+    const configError = await this.email.getConfigurationError();
+    if (configError) {
+      schedule.deliveryStatus = 'unavailable';
+      schedule.lastDeliveryMessage = `Report generated but not emailed: ${configError}`;
+      schedule.lastDeliveryAt = now;
+      await this.scheduleRepo.save(schedule);
+      return;
+    }
+    const title = `${schedule.name} (${period.from.slice(0, 10)} to ${period.to.slice(0, 10)})`;
+    await this.email.send({
+      to: schedule.recipients,
+      from: await this.email.getEffectiveSender(),
+      subject: title,
+      html: this.renderReportHtml(title, data),
+      text: `${title}\n\n${JSON.stringify(data, null, 2)}`,
+      idempotencyKey: `report-${schedule.id}-${period.to.slice(0, 10)}`,
+    });
+    schedule.deliveryStatus = 'delivered';
+    schedule.lastDeliveryAt = now;
+    schedule.lastDeliveryMessage = `Delivered to ${schedule.recipients.length} recipient(s)`;
+    await this.scheduleRepo.save(schedule);
+  }
+
+  async runReport(type: string, query: any, tenantId: string): Promise<any> {
+    switch (type) {
+      case 'sales-summary': return this.salesSummary(query, tenantId);
+      case 'inventory-valuation': return this.inventoryValuation(query, tenantId);
+      case 'top-products': return this.topProducts(query, tenantId);
+      case 'low-stock': return this.lowStock(query, tenantId);
+      case 'tax-report': return this.taxReport(query, tenantId);
+      case 'profit-loss': return this.profitLoss(query, tenantId);
+      case 'balance-sheet': return this.balanceSheet(query, tenantId);
+      case 'cash-flow': return this.cashFlow(query, tenantId);
+      default: throw new BadRequestException(`Unknown report type ${type}`);
+    }
+  }
+
+  private renderReportHtml(title: string, data: any): string {
+    const esc = (v: any) => String(v ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!));
+    const label = (k: string) => esc(k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()));
+    const rows = Object.entries(data || {})
+      .filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v))
+      .map(([k, v]) => `<tr><td style="padding:6px 12px;color:#555">${label(k)}</td><td style="padding:6px 12px;text-align:right;font-weight:600">${esc(typeof v === 'number' ? v.toLocaleString('en-NG') : v)}</td></tr>`)
+      .join('');
+    const lists = Object.entries(data || {})
+      .filter(([, v]) => Array.isArray(v) && v.length && typeof v[0] === 'object')
+      .map(([k, v]) => {
+        const items = (v as any[]).slice(0, 15);
+        const cols = Object.keys(items[0]).slice(0, 5);
+        return `<h3 style="margin:20px 0 6px;color:#3b1f6e">${label(k)}</h3><table style="border-collapse:collapse;width:100%;font-size:13px">
+          <tr>${cols.map((c) => `<th style="text-align:left;padding:6px;border-bottom:1px solid #ddd">${label(c)}</th>`).join('')}</tr>
+          ${items.map((row) => `<tr>${cols.map((c) => `<td style="padding:6px;border-bottom:1px solid #f0f0f0">${esc(row[c])}</td>`).join('')}</tr>`).join('')}</table>`;
+      }).join('');
+    return `<div style="font-family:Arial,sans-serif;max-width:640px"><h2 style="color:#3b1f6e">${esc(title)}</h2>
+      <table style="border-collapse:collapse;width:100%">${rows}</table>${lists}
+      <p style="color:#999;font-size:12px;margin-top:24px">Sent by Kontorol scheduled reports</p></div>`;
+  }
+
+  // ─── Statements ───────────────────────────────────────────────────────
+
+  /**
+   * Management balance sheet derived from operational data (inventory at
+   * cost, receivables, payables, wallet). It is not a substitute for an
+   * accountant's ledger, but it answers "what do we own and owe" from live data.
+   */
+  async balanceSheet(query: any = {}, tenantId?: string): Promise<any> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    const asOf = query.to ? rangeEnd(query.to) : new Date();
+    const q = (sql: string, params: any[]) => this.dataSource.query(sql, params).then((r: any[]) => Number(r?.[0]?.v || 0));
+    const [inventory, receivables, payables, wallet, cashSales, otherIncome, expenses, supplierPaid, taxCollected] = await Promise.all([
+      q(`SELECT COALESCE(SUM(GREATEST("stockQty",0) * COALESCE("costPrice",0)),0) v FROM products WHERE "tenantId" = $1`, [tenantId]),
+      q(`SELECT COALESCE(SUM(GREATEST(balance,0)),0) v FROM customers WHERE "tenantId" = $1`, [tenantId]),
+      q(`SELECT COALESCE(SUM(GREATEST(balance,0)),0) v FROM suppliers WHERE "tenantId" = $1`, [tenantId]),
+      q(`SELECT COALESCE(balance,0) + COALESCE("clearingBalance",0) + COALESCE("pendingBalance",0) v FROM tenants WHERE id = $1`, [tenantId]),
+      q(`SELECT COALESCE(SUM(total),0) v FROM sales WHERE "tenantId" = $1 AND status IN ('completed','active') AND "createdAt" <= $2 AND COALESCE("paymentMethod",'') !~* 'credit|account|paystack|monnify'`, [tenantId, asOf]),
+      q(`SELECT COALESCE(SUM(amount),0) v FROM income WHERE "tenantId" = $1 AND COALESCE(source,'') <> 'pos_sale' AND date <= $2`, [tenantId, asOf]),
+      q(`SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE "tenantId" = $1 AND date <= $2`, [tenantId, asOf]),
+      q(`SELECT COALESCE(SUM(ABS(amount)),0) v FROM supplier_payments WHERE "tenantId" = $1 AND "createdAt" <= $2`, [tenantId, asOf]),
+      q(`SELECT COALESCE(SUM(tax),0) v FROM sales WHERE "tenantId" = $1 AND status IN ('completed','active') AND "createdAt" <= $2`, [tenantId, asOf]),
+    ]);
+    const cash = this.round(cashSales + otherIncome - expenses - supplierPaid);
+    const assets = { cashAndBank: cash, inventoryAtCost: this.round(inventory), customerReceivables: this.round(receivables), kontorolWallet: this.round(wallet) };
+    const liabilities = { supplierPayables: this.round(payables), taxCollected: this.round(taxCollected) };
+    const totalAssets = this.round(Object.values(assets).reduce((a, b) => a + b, 0));
+    const totalLiabilities = this.round(Object.values(liabilities).reduce((a, b) => a + b, 0));
+    return {
+      asOf: asOf.toISOString(),
+      ...assets,
+      totalAssets,
+      ...liabilities,
+      totalLiabilities,
+      equity: this.round(totalAssets - totalLiabilities),
+      basis: 'Derived from sales, expenses, stock, customer and supplier balances and the wallet',
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  /** Cash in and out for a period, by source. */
+  async cashFlow(query: any = {}, tenantId?: string): Promise<any> {
+    if (!tenantId) throw new BadRequestException('Tenant context is required');
+    const range = this.dateRange(query.from, query.to) || { from: new Date(Date.now() - 30 * 86400000), to: new Date() };
+    const q = (sql: string) => this.dataSource.query(sql, [tenantId, range.from, range.to]).then((r: any[]) => Number(r?.[0]?.v || 0));
+    const [salesCash, customerPayments, otherIncome, walletPayouts, expenses, supplierPayments, refunds] = await Promise.all([
+      q(`SELECT COALESCE(SUM(total),0) v FROM sales WHERE "tenantId" = $1 AND status IN ('completed','active') AND "createdAt" BETWEEN $2 AND $3 AND COALESCE("paymentMethod",'') !~* 'credit|account'`),
+      q(`SELECT COALESCE(SUM(-amount),0) v FROM customer_ledger WHERE "tenantId" = $1 AND type = 'payment' AND "createdAt" BETWEEN $2 AND $3`),
+      q(`SELECT COALESCE(SUM(amount),0) v FROM income WHERE "tenantId" = $1 AND COALESCE(source,'') <> 'pos_sale' AND date BETWEEN $2 AND $3`),
+      q(`SELECT COALESCE(SUM(-amount),0) v FROM wallet_entries WHERE "tenantId" = $1 AND kind = 'withdrawal_paid' AND "createdAt" BETWEEN $2 AND $3`),
+      q(`SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE "tenantId" = $1 AND date BETWEEN $2 AND $3`),
+      q(`SELECT COALESCE(SUM(ABS(amount)),0) v FROM supplier_payments WHERE "tenantId" = $1 AND "createdAt" BETWEEN $2 AND $3`),
+      q(`SELECT COALESCE(SUM(total),0) v FROM sales WHERE "tenantId" = $1 AND status = 'refunded' AND "refundedAt" BETWEEN $2 AND $3`),
+    ]);
+    const inflows = { salesReceipts: this.round(salesCash), customerCreditPayments: this.round(customerPayments), otherIncome: this.round(otherIncome), walletPayoutsReceived: this.round(walletPayouts) };
+    const outflows = { expenses: this.round(expenses), supplierPayments: this.round(supplierPayments), customerRefunds: this.round(refunds) };
+    const totalIn = this.round(Object.values(inflows).reduce((a, b) => a + b, 0));
+    const totalOut = this.round(Object.values(outflows).reduce((a, b) => a + b, 0));
+    return { period: range, ...inflows, totalInflows: totalIn, ...outflows, totalOutflows: totalOut, netCashFlow: this.round(totalIn - totalOut), generatedAt: new Date().toISOString() };
+  }
 
   async compare(dto: CompareReportsDto, tenantId?: string): Promise<any> {
     if (!tenantId) throw new BadRequestException('Tenant context is required');
@@ -69,8 +254,8 @@ export class ReportsService {
       dayOfMonth: dto.dayOfMonth,
       params: dto.params,
       status: 'configured',
-      deliveryStatus: 'unavailable',
-      lastDeliveryMessage: 'No scheduler or email delivery provider is configured; no delivery was attempted.',
+      deliveryStatus: 'pending',
+      lastDeliveryMessage: 'Scheduled. The first report is sent at the next delivery time.',
       createdBy: userId,
     }));
   }
@@ -186,7 +371,7 @@ export class ReportsService {
 
   private validatedRange(from: string, to: string, name: string): { from: Date; to: Date } {
     const fromDate = new Date(from);
-    const toDate = new Date(to);
+    const toDate = rangeEnd(to);
     if (!Number.isFinite(fromDate.getTime()) || !Number.isFinite(toDate.getTime())) {
       throw new BadRequestException(`${name} requires valid from and to dates`);
     }
@@ -472,7 +657,7 @@ export class ReportsService {
     if (!from && !to) return null;
     return {
       from: from ? new Date(from) : new Date(0),
-      to: to ? new Date(to) : new Date(),
+      to: to ? rangeEnd(to) : new Date(),
     };
   }
 

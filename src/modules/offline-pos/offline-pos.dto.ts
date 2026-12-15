@@ -44,6 +44,17 @@ export class OfflinePosSyncDto {
   @IsString()
   createdAt?: string;
 
+  /** Whole-sale discount the cashier gave (bounded by the subtotal on the server). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  discount?: number;
+
+  @IsOptional()
+  @IsUUID()
+  customerId?: string;
+
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })

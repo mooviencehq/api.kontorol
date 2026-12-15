@@ -111,6 +111,31 @@ export class OnlineStoreController {
     return { status: 'success', message: 'Delivery zones updated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
+  @Get('domain')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
+  @ApiOperation({ summary: 'Store subdomain and custom domain status with DNS records to add' })
+  async domain(@CurrentUser() user: AuthUser) {
+    const config = await this.service.getConfig(user.tenantId);
+    return { status: 'success', message: 'Domain status', data: await this.service.domainStatus(config) };
+  }
+
+  @Put('domain')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @ApiOperation({ summary: 'Connect (or remove, with an empty value) a custom domain' })
+  async setDomain(@Body() body: { domain?: string }, @CurrentUser() user: AuthUser) {
+    const data = await this.service.setCustomDomain(body?.domain || '', user.tenantId);
+    return { status: 'success', message: data.domain ? 'Add the DNS records, then verify' : 'Custom domain removed', data };
+  }
+
+  @Post('domain/verify')
+  @Roles(BusinessRole.BUSINESS_OWNER)
+  @ApiOperation({ summary: 'Check DNS and verify the custom domain' })
+  @HttpCode(HttpStatus.OK)
+  async verifyDomain(@CurrentUser() user: AuthUser) {
+    const data = await this.service.verifyCustomDomain(user.tenantId);
+    return { status: 'success', message: data.message, data };
+  }
+
   @Get(':id')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER)
   @Permissions('onlineStore.manage')
@@ -165,6 +190,16 @@ export class OnlineStoreController {
   async publicOrder(@Param('tenantSlug') tenantSlug: string, @Body(ValidationPipe) dto: PublicStoreOrderDto) {
     const result = await this.service.createPublicOrder(tenantSlug, dto);
     return { status: 'success', message: 'Order received', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('public/:tenantSlug/orders/:id')
+  @Public()
+  async publicOrderStatus(
+    @Param('tenantSlug') tenantSlug: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    const result = await this.service.getPublicOrderStatus(tenantSlug, id);
+    return { status: 'success', message: 'Order status', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Post('public/:tenantSlug/orders/:id/verify-payment')

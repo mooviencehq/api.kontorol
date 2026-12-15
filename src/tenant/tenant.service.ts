@@ -1,3 +1,4 @@
+import { invalidateTenantAccess } from '../common/access-cache';
 import { Injectable, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere, In } from 'typeorm';
@@ -159,13 +160,13 @@ export class TenantService {
     if (dto.subdomain !== undefined) updates.subdomain = dto.subdomain;
     if (dto.customDomain !== undefined) updates.customDomain = dto.customDomain;
     if (dto.currency !== undefined) updates.currency = dto.currency;
-    if (dto.balance !== undefined) updates.balance = dto.balance;
-    if (dto.pendingBalance !== undefined) updates.pendingBalance = dto.pendingBalance;
+    // Wallet balances are only changed through the wallet ledger, never set directly.
     if (dto.tags !== undefined) updates.tags = JSON.stringify(dto.tags);
     if (dto.status !== undefined) updates.status = dto.status;
     if (dto.ownerId !== undefined) updates.ownerId = dto.ownerId;
 
     await this.tenantRepo.update(id, updates);
+    invalidateTenantAccess(id);
 
     const updated = await this.findByIdWithRelations(id);
 
@@ -246,6 +247,7 @@ export class TenantService {
     });
 
     const saved = await this.branchRepo.save(branch);
+    invalidateTenantAccess(branch.tenantId);
 
     if (saved.isPrimary) {
       await this.branchRepo.update(

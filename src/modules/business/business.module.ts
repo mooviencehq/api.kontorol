@@ -10,17 +10,22 @@ import { Tenant, AuditLog, Branch } from '../../tenant/entities/tenant.entity';
 import { User } from '../../auth/entities/user.entity';
 import { CreateBusinessCommand } from './commands/create-business.command';
 import { GetBusinessQuery } from './queries/get-business.query';
+import { SubscriptionPayment } from './entities/subscription-payment.entity';
+import { PaymentModule } from '../../integrations/payment/payment.module';
+import { SubscriptionPaymentHandler } from './subscription-payment.handler';
 
 @Module({
   imports: [
     CqrsModule,
-    TypeOrmModule.forFeature([BusinessProfile, Tenant, AuditLog, User, Branch]),
+    TypeOrmModule.forFeature([BusinessProfile, Tenant, AuditLog, User, Branch, SubscriptionPayment]),
+    PaymentModule,
   ],
   controllers: [BusinessController],
   providers: [
     BusinessService,
     BusinessCommandHandler,
     BusinessQueryHandler,
+    SubscriptionPaymentHandler,
   ],
   exports: [BusinessService],
 })

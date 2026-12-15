@@ -11,6 +11,12 @@ import { RequestIdInterceptor } from '../../common/interceptors/request-id.inter
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { PlatformAdminService } from './platform-admin.service';
+import { BadRequestException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { AuditLog } from '../../tenant/entities/tenant.entity';
+import { WalletService } from '../finance/wallet.service';
+import { PlatformConfigService, PLATFORM_SETTING_DEFINITIONS } from '../platform-config/platform-config.service';
 import { CreatePlatformAdminDto, UpdatePlatformAdminDto } from './platform-admin.dto';
 
 interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
@@ -23,7 +29,100 @@ const PLATFORM_ROLES = [BusinessRole.PLATFORM_ADMIN, BusinessRole.SUPPORT_AGENT,
 @UseFilters(AllExceptionsFilter)
 @Controller('platform-admin')
 export class PlatformAdminController {
-  constructor(private readonly service: PlatformAdminService) {}
+  constructor(
+    private readonly service: PlatformAdminService,
+    private readonly wallet: WalletService,
+    private readonly platformConfig: PlatformConfigService,
+    @InjectRepository(AuditLog) private readonly auditRepo: Repository<AuditLog>,
+  ) {}
+
+  // ─── Wallet withdrawals (review and payout) ───────────────────────────
+
+  @Get('withdrawals')
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BILLING_ADMIN)
+  @ApiOperation({ summary: 'Withdrawal requests from all businesses' })
+  async listWithdrawals(@Query() query: { status?: string; page?: number; limit?: number }) {
+    const data = await this.wallet.listWithdrawalsForAdmin(query);
+    return { status: 'success', message: 'Withdrawals retrieved', data };
+  }
+
+  @Put('withdrawals/:id/status')
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BILLING_ADMIN)
+  @ApiOperation({ summary: 'Approve, reject or mark a withdrawal as paid' })
+  @ApiBody({ schema: { type: 'object', properties: { status: { type: 'string', enum: ['approved', 'processing', 'paid', 'rejected'] }, note: { type: 'string' }, payoutReference: { type: 'string' } } } })
+  async processWithdrawal(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { status: 'approved' | 'processing' | 'paid' | 'rejected'; note?: string; payoutReference?: string },
+    @CurrentUser() user: AuthUser,
+  ) {
+    if (!['approved', 'processing', 'paid', 'rejected'].includes(body?.status)) {
+      throw new BadRequestException('Status must be approved, processing, paid or rejected');
+    }
+    const data = await this.wallet.processWithdrawal(id, body, user.userId);
+    await this.audit(user, 'WITHDRAWAL_' + body.status.toUpperCase(), 'wallet_withdrawal', id, data.tenantId, body);
+    return { status: 'success', message: `Withdrawal ${body.status}`, data };
+  }
+
+  // ─── Platform settings ────────────────────────────────────────────────
+
+  @Get('settings')
+  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BILLING_ADMIN)
+  @ApiOperation({ summary: 'Platform settings (secrets masked)' })
+  async getSettings() {
+    return { status: 'success', message: 'Platform settings', data: await this.platformConfig.getAll() };
+  }
+
+  @Put('settings')
+  @Roles(BusinessRole.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Update platform settings' })
+  @ApiBody({ schema: { type: 'object', additionalProperties: { type: 'string' }, example: { PLATFORM_FEE_PERCENT: '1.5' } } })
+  async updateSettings(@Body() body: Record<string, string | null>, @CurrentUser() user: AuthUser) {
+    const known = new Set(PLATFORM_SETTING_DEFINITIONS.map((d) => d.key));
+    const changed: string[] = [];
+    for (const [key, value] of Object.entries(body || {})) {
+      if (!known.has(key)) throw new BadRequestException(`Unknown setting ${key}`);
+      // A masked secret coming back unchanged means "keep the current value".
+      if (typeof value === 'string' && value.startsWith('••••')) continue;
+      await this.platformConfig.set(key, value === null ? null : String(value).trim(), user.userId);
+      changed.push(key);
+    }
+    await this.audit(user, 'PLATFORM_SETTINGS_UPDATED', 'platform_settings', undefined, undefined, { keys: changed });
+    return { status: 'success', message: changed.length ? 'Settings saved' : 'No changes', data: await this.platformConfig.getAll() };
+  }
+
+  // ─── Audit log ────────────────────────────────────────────────────────
+
+  @Get('audit-logs')
+  @Roles(...PLATFORM_ROLES)
+  @ApiOperation({ summary: 'Audit trail across all businesses' })
+  async auditLogs(@Query() query: { page?: number; limit?: number; tenantId?: string; action?: string; search?: string }) {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Number(query.limit) || 25);
+    const qb = this.auditRepo.createQueryBuilder('a')
+      .leftJoin('a.tenant', 't').addSelect(['t.id', 't.name'])
+      .leftJoin('a.user', 'u').addSelect(['u.id', 'u.email', 'u.firstName', 'u.lastName'])
+      .orderBy('a.createdAt', 'DESC').skip((page - 1) * limit).take(limit);
+    if (query.tenantId) qb.andWhere('a.tenantId = :tenantId', { tenantId: query.tenantId });
+    if (query.action) qb.andWhere('a.action = :action', { action: query.action });
+    if (query.search) qb.andWhere('(a.description ILIKE :s OR a.action ILIKE :s OR u.email ILIKE :s)', { s: `%${query.search}%` });
+    const [rows, total] = await qb.getManyAndCount();
+    const items = rows.map((a: any) => ({
+      id: a.id, action: a.action, entityType: a.entityType, entityId: a.entityId, description: a.description,
+      success: a.success, ipAddress: a.ipAddress, createdAt: a.createdAt,
+      tenantId: a.tenantId, businessName: a.tenant?.name ?? null,
+      userId: a.userId, userEmail: a.user?.email ?? null,
+      userName: a.user ? `${a.user.firstName || ''} ${a.user.lastName || ''}`.trim() : null,
+    }));
+    return { status: 'success', message: 'Audit logs', data: { items, total, page, limit } };
+  }
+
+  private async audit(user: AuthUser, action: string, entityType: string, entityId?: string, tenantId?: string, changes?: any) {
+    await this.auditRepo.save(this.auditRepo.create({
+      tenantId: tenantId || (null as any), userId: user.userId, action, entityType, entityId: entityId || (null as any),
+      description: `${action.replace(/_/g, ' ').toLowerCase()} by platform staff`,
+      changes: changes ? JSON.stringify(changes) : null, success: true,
+    } as any)).catch(() => undefined);
+  }
 
   @Post('support-tickets')
   @Roles(...PLATFORM_ROLES)
@@ -88,8 +187,9 @@ export class PlatformAdminController {
   @ApiOperation({ summary: 'Suspend tenant' })
   @ApiBody({ schema: { type: 'object', properties: { reason: { type: 'string' } }, example: { reason: 'Non-payment' } }, required: false })
   @HttpCode(HttpStatus.OK)
-  async suspendTenant(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any) {
+  async suspendTenant(@Param('id', ParseUUIDPipe) id: string, @Body() dto: any, @CurrentUser() user: AuthUser) {
     const result = await this.service.suspendTenant(id, dto);
+    await this.audit(user, 'TENANT_SUSPENDED', 'tenant', id, id, { reason: dto?.reason });
     return { status: 'success', message: 'Tenant suspended', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -99,8 +199,9 @@ export class PlatformAdminController {
   @ApiOperation({ summary: 'Activate tenant' })
   @ApiBody({ schema: { type: 'object', properties: { notes: { type: 'string' } }, example: { notes: 'Reactivated' } }, required: false })
   @HttpCode(HttpStatus.OK)
-  async activateTenant(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: any) {
+  async activateTenant(@Param('id', ParseUUIDPipe) id: string, @Body() dto: any, @CurrentUser() user: AuthUser) {
     const result = await this.service.activateTenant(id, dto);
+    await this.audit(user, 'TENANT_ACTIVATED', 'tenant', id, id, { notes: dto?.notes });
     return { status: 'success', message: 'Tenant activated', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
