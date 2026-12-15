@@ -96,14 +96,23 @@ export class ReportsService {
       return;
     }
     const title = `${schedule.name} (${period.from.slice(0, 10)} to ${period.to.slice(0, 10)})`;
-    await this.email.send({
-      to: schedule.recipients,
-      from: await this.email.getEffectiveSender(),
-      subject: title,
-      html: this.renderReportHtml(title, data),
-      text: `${title}\n\n${JSON.stringify(data, null, 2)}`,
-      idempotencyKey: `report-${schedule.id}-${period.to.slice(0, 10)}`,
-    });
+    try {
+      await this.email.send({
+        to: schedule.recipients,
+        from: await this.email.getEffectiveSender(),
+        subject: title,
+        html: this.renderReportHtml(title, data),
+        text: `${title}\n\n${JSON.stringify(data, null, 2)}`,
+        idempotencyKey: `report-${schedule.id}-${period.to.slice(0, 10)}`,
+      });
+    } catch (error: any) {
+      // Record the failure on the schedule instead of surfacing a 500.
+      schedule.deliveryStatus = 'failed';
+      schedule.lastDeliveryAt = now;
+      schedule.lastDeliveryMessage = `Email delivery failed: ${String(error?.message || error).slice(0, 300)}`;
+      await this.scheduleRepo.save(schedule);
+      return;
+    }
     schedule.deliveryStatus = 'delivered';
     schedule.lastDeliveryAt = now;
     schedule.lastDeliveryMessage = `Delivered to ${schedule.recipients.length} recipient(s)`;

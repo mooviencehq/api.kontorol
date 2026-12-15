@@ -29,7 +29,9 @@ export class AuditInterceptor implements NestInterceptor {
       const entityType = (segments[0] || 'unknown').slice(0, 100);
       const verb = segments.filter((s) => !s.startsWith(':')).slice(1).join('.') || ({ POST: 'create', PUT: 'update', PATCH: 'update', DELETE: 'delete' } as any)[method];
       const action = `${entityType}.${verb}`.toUpperCase().replace(/[^A-Z0-9_.]/g, '_').slice(0, 100);
-      const entityId = req.params?.id || req.params?.userId || null;
+      const rawId = req.params?.id || req.params?.userId || req.params?.branchId || null;
+      // Only real UUIDs go in the uuid column; a bad URL param must not drop the audit row.
+      const entityId = rawId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(rawId)) ? rawId : null;
       const body = this.redact(req.body);
       this.dataSource.query(
         `INSERT INTO audit_logs (id, "tenantId", "userId", action, "entityType", "entityId", description, changes, "ipAddress", "userAgent", success, "createdAt")

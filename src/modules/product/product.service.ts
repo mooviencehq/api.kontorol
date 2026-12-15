@@ -14,6 +14,26 @@ import { GetProductsQuery, GetProductByIdQuery, SearchProductsQuery, GetLowStock
 import { v4 as uuidv4 } from 'uuid';
 import { MissedSalesService } from '../missed-sales/missed-sales.service';
 
+export const DEFAULT_UNITS: Array<{ name: string; abbreviation: string; type: ProductUnit['type'] }> = [
+  { name: 'Piece', abbreviation: 'pcs', type: 'pieces' },
+  { name: 'Pack', abbreviation: 'pack', type: 'pieces' },
+  { name: 'Box', abbreviation: 'box', type: 'pieces' },
+  { name: 'Carton', abbreviation: 'ctn', type: 'pieces' },
+  { name: 'Dozen', abbreviation: 'doz', type: 'pieces' },
+  { name: 'Pair', abbreviation: 'pr', type: 'pieces' },
+  { name: 'Bottle', abbreviation: 'btl', type: 'pieces' },
+  { name: 'Bag', abbreviation: 'bag', type: 'pieces' },
+  { name: 'Roll', abbreviation: 'roll', type: 'pieces' },
+  { name: 'Sachet', abbreviation: 'sachet', type: 'pieces' },
+  { name: 'Tablet', abbreviation: 'tab', type: 'pieces' },
+  { name: 'Kilogram', abbreviation: 'kg', type: 'weight' },
+  { name: 'Gram', abbreviation: 'g', type: 'weight' },
+  { name: 'Litre', abbreviation: 'L', type: 'volume' },
+  { name: 'Millilitre', abbreviation: 'ml', type: 'volume' },
+  { name: 'Metre', abbreviation: 'm', type: 'length' },
+  { name: 'Yard', abbreviation: 'yd', type: 'length' },
+]
+
 @Injectable()
 export class ProductService {
   constructor(
@@ -38,9 +58,12 @@ export class ProductService {
     const sku = command.sku?.trim() ||
       `${(command.name?.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'PRD')}-${uuidv4().replace(/-/g, '').slice(0, 8).toUpperCase()}`
     // Check SKU uniqueness
-    const existingSku = await this.productRepo.findOne({ where: { sku, tenantId: command.tenantId } });
+    // SKUs are unique per outlet: each outlet keeps its own stock row for a SKU.
+    const existingSku = await this.productRepo.findOne({
+      where: { sku, tenantId: command.tenantId, branchId: command.branchId ? command.branchId : IsNull() },
+    });
     if (existingSku) {
-      throw new ConflictException(`Product with SKU '${sku}' already exists in this tenant`);
+      throw new ConflictException(`Product with SKU '${sku}' already exists in this outlet`);
     }
 
     const product = (this.productRepo as any).create({
@@ -651,44 +674,49 @@ export class ProductService {
   }
 
   async getLowStockProducts(query: GetLowStockProductsQuery): Promise<GetLowStockProductsResult> {
-    const where: FindOptionsWhere<Product> = { tenantId: query.tenantId };
+    // Low = at or below the product's own reorder point (or min stock, or the
+    // requested threshold, whichever is highest).
+    const qb = this.productRepo.createQueryBuilder('p')
+      .where('p.tenantId = :tenantId', { tenantId: query.tenantId })
+      .andWhere('p.isActive = true')
+      .andWhere('p.stockQty <= GREATEST(COALESCE(p.reorderPoint, 0), COALESCE(p.minStockQty, 0), :threshold)', { threshold: Number(query.threshold) || 0 })
+      .orderBy('p.stockQty', 'ASC');
+    if (query.branchId) qb.andWhere('p.branchId = :branchId', { branchId: query.branchId });
+    if (query.includeOutOfStock === false) qb.andWhere('p.stockQty > 0');
+    const [products, total] = await qb.getManyAndCount();
 
-    if (query.branchId) {
-      where.branchId = query.branchId;
+    // Average daily units sold over the last 30 days, for a stock-out estimate.
+    const velocity = new Map<string, number>();
+    if (products.length) {
+      const rows = await this.productRepo.manager.query(
+        `SELECT si."productId" AS id, SUM(si.quantity)::float / 30 AS daily
+           FROM sale_items si JOIN sales s ON s.id = si."saleId"
+          WHERE s."tenantId" = $1 AND s.status IN ('completed', 'active')
+            AND s."createdAt" >= NOW() - INTERVAL '30 days' AND si."productId" = ANY($2)
+          GROUP BY si."productId"`,
+        [query.tenantId, products.map((p) => p.id)],
+      ).catch(() => []);
+      for (const r of rows) velocity.set(r.id, Number(r.daily) || 0);
     }
-
-    if (!query.includeOutOfStock) {
-      where.stockQty = Not(0);
-    }
-
-    // Products below reorder point or at zero stock
-    const [products, total] = await this.productRepo.findAndCount({
-      where: [
-        { ...where, stockQty: LessThanOrEqual(0) },
-        { ...where, stockQty: LessThanOrEqual(query.threshold || 0) },
-      ],
-      order: { stockQty: 'ASC' },
-    });
 
     return {
-      products: products.map(p => ({
-        id: p.id,
-        sku: p.sku,
-        name: p.name,
-        branchId: p.branchId,
-        stockQty: p.stockQty,
-        reorderPoint: p.reorderPoint,
-        isLowStock: p.stockQty <= p.reorderPoint && p.stockQty > 0,
-        isOutOfStock: p.stockQty === 0,
-        daysUntilStockout: p.stockQty > 0 ? this.estimateDaysUntilStockout(p) : undefined,
-      })),
+      products: products.map((p) => {
+        const qty = Number(p.stockQty) || 0;
+        const daily = velocity.get(p.id) || 0;
+        return {
+          id: p.id,
+          sku: p.sku,
+          name: p.name,
+          branchId: p.branchId,
+          stockQty: qty,
+          reorderPoint: Number(p.reorderPoint) || 0,
+          isLowStock: qty > 0,
+          isOutOfStock: qty <= 0,
+          daysUntilStockout: qty > 0 && daily > 0 ? Math.floor(qty / daily) : undefined,
+        };
+      }),
       total,
     };
-  }
-
-  private estimateDaysUntilStockout(product: Product): number {
-    // Placeholder: implement based on average daily sales
-    return Math.ceil(product.stockQty / (product.sellingPrice || 1));
   }
 
   async getProductStockByBranch(query: GetProductStockByBranchQuery): Promise<GetProductStockByBranchResult> {
@@ -778,7 +806,18 @@ export class ProductService {
     return { brands: items, total, page: query.page, limit: query.limit };
   }
 
+  /** Every business gets the common retail units without having to create them. */
+  async ensureDefaultUnits(tenantId: string): Promise<void> {
+    if (!tenantId) return;
+    const count = await this.unitRepo.count({ where: { tenantId } });
+    if (count > 0) return;
+    await this.unitRepo.createQueryBuilder().insert().into(ProductUnit)
+      .values(DEFAULT_UNITS.map((unit) => ({ ...unit, tenantId })) as any)
+      .orIgnore().execute();
+  }
+
   async getProductUnits(query: GetProductUnitsQuery): Promise<GetProductUnitsResult> {
+    await this.ensureDefaultUnits(query.tenantId);
     const units = await this.unitRepo.find({
       where: { tenantId: query.tenantId },
       order: { name: 'ASC' },

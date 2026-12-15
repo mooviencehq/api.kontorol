@@ -37,6 +37,9 @@ export const PLATFORM_SETTING_DEFINITIONS: Array<{ key: string; category: string
   { key: 'CHOWDECK_API_BASE_URL', category: 'marketplace', description: 'Chowdeck merchant API base URL' },
   { key: 'STORE_ROOT_DOMAIN', category: 'storefront', description: 'Root domain for store subdomains (e.g. kontorol.store)' },
   { key: 'STORE_CNAME_TARGET', category: 'storefront', description: 'Host custom domains must CNAME to' },
+  { key: 'AI_ASSISTANT_ENABLED', category: 'ai', description: 'Turn the business AI assistant on or off (true/false)', default: 'true' },
+  { key: 'ANTHROPIC_API_KEY', category: 'ai', description: 'Anthropic API key used by the AI assistant (falls back to the ANTHROPIC_API_KEY environment variable)', secret: true },
+  { key: 'AI_MODEL', category: 'ai', description: 'Claude model the assistant uses', default: 'claude-opus-5-5' },
 ];
 
 /**

@@ -108,7 +108,7 @@ export class PlatformAdminController {
     const [rows, total] = await qb.getManyAndCount();
     const items = rows.map((a: any) => ({
       id: a.id, action: a.action, entityType: a.entityType, entityId: a.entityId, description: a.description,
-      success: a.success, ipAddress: a.ipAddress, createdAt: a.createdAt,
+      success: a.success, ipAddress: a.ipAddress, userAgent: a.userAgent, errorMessage: a.errorMessage, changes: a.changes ?? a.metadata ?? null, createdAt: a.createdAt,
       tenantId: a.tenantId, businessName: a.tenant?.name ?? null,
       userId: a.userId, userEmail: a.user?.email ?? null,
       userName: a.user ? `${a.user.firstName || ''} ${a.user.lastName || ''}`.trim() : null,

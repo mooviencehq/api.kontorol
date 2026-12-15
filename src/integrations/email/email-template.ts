@@ -144,7 +144,7 @@ export function renderBrandedEmail(opts: BrandedEmailOptions): string {
             </td>
           </tr>
         </table>
-        <p style="margin:18px 0 0;font-size:11px;color:${MUTED};text-align:center;">&copy; ${new Date().getFullYear()} Kontorol. All rights reserved.</p>
+        <p style="margin:18px 0 0;font-size:11px;color:${MUTED};text-align:center;">&copy; ${new Date().getFullYear()} Kontorol Limited. All rights reserved.</p>
       </td>
     </tr>
   </table>

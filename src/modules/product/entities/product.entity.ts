@@ -18,8 +18,8 @@ import { ProductCategory } from './product-category.entity';
  */
 @Entity('products')
 @Index('idx_products_tenant', ['tenantId'])
-@Index('idx_products_sku', ['sku', 'tenantId'], { unique: true })
-@Index('idx_products_tenant_barcode_unique', ['tenantId', 'barcode'], { unique: true, where: '"barcode" IS NOT NULL' })
+@Index('idx_products_sku_outlet', ['tenantId', 'branchId', 'sku'], { unique: true })
+@Index('idx_products_outlet_barcode_unique', ['tenantId', 'branchId', 'barcode'], { unique: true, where: '"barcode" IS NOT NULL' })
 @Index('idx_products_branch', ['branchId'])
 @Index('idx_products_category', ['categoryId'])
 @Index('idx_products_brand', ['brandId'])

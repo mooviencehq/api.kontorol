@@ -21,6 +21,7 @@ import { CashRegisterModule } from './modules/cash-register/cash-register.module
 import { OnlineStoreModule } from './modules/online-store/online-store.module';
 import { MarketplaceModule } from './modules/marketplace/marketplace.module';
 import { MissedSalesModule } from './modules/missed-sales/missed-sales.module';
+import { AiAssistantModule } from './modules/ai-assistant/ai-assistant.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { TeamModule } from './modules/team/team.module';
@@ -135,6 +136,7 @@ import { CreateWalletWithdrawals1796196600000 } from './database/migrations/1796
     OnlineStoreModule,
     MarketplaceModule,
     MissedSalesModule,
+    AiAssistantModule,
     ReportsModule,
     SettingsModule,
     TeamModule,
