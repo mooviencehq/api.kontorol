@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CqrsModule } from '@nestjs/cqrs';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
@@ -19,6 +20,7 @@ import { EmailModule } from '../../integrations/email/email.module';
       Sale, SaleItem, Income,
     ]),
     EmailModule,
+    CqrsModule,
   ],
   controllers: [OrdersController],
   providers: [OrdersService, OrderStatusEmailService],

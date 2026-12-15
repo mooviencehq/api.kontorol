@@ -110,6 +110,36 @@ export class ReportsController {
     return { status: 'success', message: 'Profit and loss retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
+  @Get('balance-sheet')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.AUDITOR, BusinessRole.ACCOUNTANT)
+  @Permissions('reports.profit', 'reports.view')
+  @ApiOperation({ summary: 'Management balance sheet as of a date (to)' })
+  async balanceSheet(@Query(ValidationPipe) query: ListQueryDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.balanceSheet(query || {}, user.tenantId);
+    return { status: 'success', message: 'Balance sheet retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Get('cash-flow')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.AUDITOR, BusinessRole.ACCOUNTANT)
+  @Permissions('reports.profit', 'reports.view')
+  @ApiOperation({ summary: 'Cash flow for a period' })
+  async cashFlow(@Query(ValidationPipe) query: ListQueryDto, @CurrentUser() user: AuthUser) {
+    const result = await this.service.cashFlow(query || {}, user.tenantId);
+    return { status: 'success', message: 'Cash flow retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
+  @Post('schedules/:id/send-now')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.ACCOUNTANT)
+  @Permissions('reports.view')
+  @ApiOperation({ summary: 'Send a scheduled report immediately' })
+  @HttpCode(HttpStatus.OK)
+  async sendNow(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    const schedule = await this.service.getSchedule(id, user.tenantId);
+    await this.service.deliverSchedule(schedule);
+    const result = await this.service.getSchedule(id, user.tenantId);
+    return { status: 'success', message: result.lastDeliveryMessage || 'Report sent', data: result, meta: { timestamp: new Date().toISOString() } };
+  }
+
   @Post('compare')
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.AUDITOR, BusinessRole.ACCOUNTANT)
   @Permissions('reports.view')

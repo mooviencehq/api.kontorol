@@ -16,6 +16,10 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiBody } from '@nestjs/swagger';
 import { PaymentService } from './payment.service';
+import { EventBus } from '@nestjs/cqrs';
+import { PaymentSucceededEvent } from '../../common/events/payment.events';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { BusinessRole } from '../../core/roles/roles.enum';
 import { Public } from '../../common/decorators/public.decorator';
 import { OrdersService } from '../../modules/orders/orders.service';
 import { Request } from 'express';
@@ -33,6 +37,7 @@ export class PaymentController {
   constructor(
     private service: PaymentService,
     private ordersService: OrdersService,
+    private eventBus: EventBus,
   ) {}
 
   @Post('initialize')
@@ -64,49 +69,40 @@ export class PaymentController {
     @Req() request: RawBodyRequest<Request>,
   ) {
     const raw = request.rawBody?.toString('utf8') || JSON.stringify(body);
-    const signature = headers['x-paystack-signature'] || headers['monnify-signature'];
-    const valid = await this.service.verifyWebhookSignature(raw, signature || '');
+    // The signature header tells us which provider sent the event, so a store
+    // on Monnify works even when the platform default is Paystack.
+    const provider: 'paystack' | 'monnify' = headers['monnify-signature'] ? 'monnify' : 'paystack';
+    const signature = headers['x-paystack-signature'] || headers['monnify-signature'] || '';
+    const valid = await this.service.verifyWebhookSignatureForProvider(provider, raw, signature);
     if (!valid) throw new UnauthorizedException('Invalid payment webhook signature');
-    const provider = await this.service.getProviderName();
     const reference = provider === 'monnify'
-      ? body?.eventData?.transactionReference || body?.eventData?.paymentReference
+      ? body?.eventData?.paymentReference || body?.eventData?.transactionReference
       : body?.data?.reference;
     if (typeof reference !== 'string' || !reference) {
       throw new BadRequestException('Payment webhook is missing a transaction reference');
     }
 
-    const payment = await this.service.verifyTransaction(reference);
-    const order = await this.ordersService.findByPaymentReference(payment.reference);
-    if (!order) {
-      return {
-        status: 'success',
-        message: 'Payment verified; no linked order was found',
-        data: { provider, reference: payment.reference, orderUpdated: false },
-        meta: { timestamp: new Date().toISOString() },
-      };
-    }
+    // Never trust the webhook body for amounts: re-verify with the provider.
+    const payment = await this.service.verifyTransactionForProvider(provider, reference);
     if (payment.status !== 'success') {
-      return {
-        status: 'success',
-        message: 'Payment is not complete',
-        data: { provider, reference: payment.reference, paymentStatus: payment.status, orderUpdated: false },
-        meta: { timestamp: new Date().toISOString() },
-      };
+      return this.ok('Payment is not complete', { provider, reference, paymentStatus: payment.status });
     }
-    if (payment.reference !== order.paymentReference ||
-        Number(payment.amount).toFixed(2) !== Number(order.total).toFixed(2) ||
-        String(payment.currency).toUpperCase() !== String(order.currency || 'NGN').toUpperCase()) {
-      throw new BadRequestException('Verified payment does not match the linked order');
-    }
-    if (order.paymentStatus !== 'paid') {
-      await this.ordersService.update(order.id, { paymentStatus: 'paid' }, order.tenantId);
-    }
-    return {
-      status: 'success',
-      message: 'Payment verified and order updated',
-      data: { provider, reference: payment.reference, paymentStatus: 'paid', orderId: order.id },
-      meta: { timestamp: new Date().toISOString() },
-    };
+    this.eventBus.publish(new PaymentSucceededEvent(
+      payment.reference, Number(payment.amount), String(payment.currency || 'NGN'), provider,
+      payment.raw?.metadata || body?.eventData?.metaData || {},
+    ));
+
+    const { order, applied } = await this.ordersService.confirmGatewayPayment({
+      reference: payment.reference, amount: Number(payment.amount), currency: String(payment.currency || 'NGN'), provider,
+    });
+    if (!order) return this.ok('Payment verified', { provider, reference: payment.reference, orderUpdated: false });
+    return this.ok('Payment verified and order updated', {
+      provider, reference: payment.reference, paymentStatus: 'paid', orderId: order.id, orderUpdated: applied,
+    });
+  }
+
+  private ok(message: string, data: any) {
+    return { status: 'success', message, data, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get('provider')

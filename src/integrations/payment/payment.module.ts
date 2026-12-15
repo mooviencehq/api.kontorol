@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CqrsModule } from '@nestjs/cqrs';
 import { ConfigModule } from '@nestjs/config';
 import { PlatformConfigModule } from '../../modules/platform-config/platform-config.module';
 import { PaymentController } from './payment.controller';
@@ -8,7 +9,7 @@ import { MonnifyAdapter } from './monnify.adapter';
 import { OrdersModule } from '../../modules/orders/orders.module';
 
 @Module({
-  imports: [ConfigModule, PlatformConfigModule, OrdersModule],
+  imports: [ConfigModule, PlatformConfigModule, OrdersModule, CqrsModule],
   controllers: [PaymentController],
   providers: [PaymentService, PaystackAdapter, MonnifyAdapter],
   exports: [PaymentService],

@@ -28,6 +28,8 @@ import { PlatformAdminModule } from './modules/platform-admin/platform-admin.mod
 import { PlatformConfigModule } from './modules/platform-config/platform-config.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { PaymentModule } from './integrations/payment/payment.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { SchedulerModule } from './modules/scheduler/scheduler.module';
 import { EmailModule } from './integrations/email/email.module';
 import { StorageModule } from './integrations/storage/storage.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
@@ -138,6 +140,8 @@ import { CreateWalletWithdrawals1796196600000 } from './database/migrations/1796
     TeamModule,
     PlatformAdminModule,
     PlatformConfigModule,
+    NotificationsModule,
+    SchedulerModule,
     DashboardModule,
     PaymentModule,
     EmailModule,

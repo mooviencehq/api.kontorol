@@ -201,13 +201,13 @@ export class ProductController {
   @ApiOkResponse({ description: 'Search results' })
   async search(
     @Query(ValidationPipe) query: SearchProductsDto,
-    @CurrentUser() user: { tenantId?: string; branchId?: string },
+    @CurrentUser() user: { tenantId?: string; branchId?: string; activeBranchId?: string },
   ) {
     if (!user.tenantId) throw new ForbiddenException('Business tenant context is required');
     const result = await this.queryDispatcher.execute(new SearchProductsQuery(
       user.tenantId,
-      query.query,
-      user.branchId,
+      query.query || '',
+      user.activeBranchId || user.branchId,
       query.limit || 20,
     ));
 

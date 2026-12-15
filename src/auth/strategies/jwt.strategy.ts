@@ -38,6 +38,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('Email not verified');
     }
 
+    const tenantStatus = String(user.tenant?.status || '').toLowerCase();
+    if (user.tenant && (tenantStatus === 'suspended' || user.tenant.active === false)) {
+      throw new UnauthorizedException('This business has been suspended. Contact Kontorol support.');
+    }
+
     return {
       userId: user.id,
       email: user.email,
@@ -50,6 +55,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       outletIds: user.allowedBranchIds,
       outletRestricted: user.outletRestricted,
       tenantBranchIds: user.tenantBranchIds,
+      primaryBranchId: (user as any).primaryBranchId || null,
       tenantSlug: user.tenant?.slug,
       businessName: user.tenant?.name,
       mfaEnabled: user.mfaEnabled,

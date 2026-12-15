@@ -52,6 +52,13 @@ export class TenantContextInterceptor implements NestInterceptor {
           ? user.branchId
           : assignedBranchIds[0];
       }
+      // Unrestricted users (owners) writing without an outlet selected act on the
+      // primary outlet, so new stock, sales and registers are never outlet-less.
+      // Reads stay unscoped so "all outlets" views keep working.
+      if (!branchId && !assignedBranchIds && user.primaryBranchId
+        && (request.method !== 'GET' || tenantBranchIds.length === 1)) {
+        branchId = user.primaryBranchId;
+      }
 
       if (branchId) {
         if (request.body && typeof request.body === 'object') request.body.branchId = branchId;

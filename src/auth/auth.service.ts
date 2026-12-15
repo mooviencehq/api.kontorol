@@ -1,3 +1,4 @@
+import { getPlanDefinition } from '../core/plans/plans';
 import {
   Injectable,
   UnauthorizedException,
@@ -195,7 +196,12 @@ export class AuthService {
       slug,
       name: name.slice(0, 255),
       email,
-      plan: plan || 'Starter',
+      // A sign-up may trial any self-serve plan for 14 days (then drops to Starter).
+      // Enterprise is sales-led and unknown names fall back to Starter.
+      plan: (() => {
+        const def = getPlanDefinition(plan);
+        return def.price === null ? 'Starter' : def.name;
+      })(),
       status: 'Trial',
       active: true,
       trial: true,

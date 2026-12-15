@@ -1,3 +1,4 @@
+import { invalidateTenantAccess } from '../../common/access-cache';
 import { Injectable, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -186,8 +187,9 @@ export class PlatformAdminService {
     if (!tenant) throw new NotFoundException(`Tenant ${id} not found`);
 
     tenant.active = false;
-    tenant.status = 'suspended';
+    tenant.status = 'Suspended';
     const saved = await this.tenantRepo.save(tenant);
+    invalidateTenantAccess(tenant.id);
     return { record: saved };
   }
 
@@ -196,8 +198,9 @@ export class PlatformAdminService {
     if (!tenant) throw new NotFoundException(`Tenant ${id} not found`);
 
     tenant.active = true;
-    tenant.status = 'active';
+    tenant.status = tenant.trial ? 'Trial' : 'Active';
     const saved = await this.tenantRepo.save(tenant);
+    invalidateTenantAccess(tenant.id);
     return { record: saved };
   }
 

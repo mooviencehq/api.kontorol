@@ -16,6 +16,8 @@ import {
   ParseUUIDPipe,
   HttpCode,
   HttpStatus,
+  BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiNotFoundResponse, ApiForbiddenResponse } from '@nestjs/swagger';
 import { CommandBus } from '@nestjs/cqrs';
@@ -36,6 +38,15 @@ import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter'
 import { ValidationPipe } from '@nestjs/common';
 import { CompleteBusinessOnboardingDto, CreateBusinessDto, InviteEmployeeDto, UpdateEmployeeDto } from './dto/create-business.dto';
 
+/** Platform staff can act on any business; everyone else only on their own. */
+function isPlatformStaff(user: any): boolean {
+  return (user?.roles || []).some((role: string) => ['platform_admin', 'billing_admin', 'support_agent'].includes(role));
+}
+function assertOwnTenant(user: any, tenantId?: string) {
+  if (isPlatformStaff(user)) return;
+  if (!tenantId || tenantId !== user?.tenantId) throw new ForbiddenException('You can only access your own business');
+}
+
 @ApiTags('Business')
 @ApiBearerAuth()
 @UseInterceptors(RequestIdInterceptor, TransformInterceptor)
@@ -49,9 +60,9 @@ export class BusinessController {
   ) {}
 
   @Post()
-  @Roles(BusinessRole.PLATFORM_ADMIN, BusinessRole.BUSINESS_OWNER)
+  @Roles(BusinessRole.PLATFORM_ADMIN)
   @Permissions('tenant.manage')
-  @ApiOperation({ summary: 'Create a new business tenant' })
+  @ApiOperation({ summary: 'Create a new business tenant (platform admin only; owners sign up via /auth/register)' })
   @ApiCreatedResponse({ description: 'Business created successfully' })
   @HttpCode(HttpStatus.CREATED)
   async create(@Body(ValidationPipe) dto: CreateBusinessDto) {
@@ -138,7 +149,8 @@ export class BusinessController {
   @ApiOperation({ summary: 'Get business by ID' })
   @ApiOkResponse({ description: 'Business details' })
   @ApiNotFoundResponse({ description: 'Business not found' })
-  async getById(@Param('id', ParseUUIDPipe) id: string) {
+  async getById(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    assertOwnTenant(user, id);
     const result = await this.queryDispatcher.execute(new GetBusinessQuery(id, undefined));
     return {
       status: 'success' as const,
@@ -153,8 +165,9 @@ export class BusinessController {
   @ApiOperation({ summary: 'Get business by slug' })
   @ApiOkResponse({ description: 'Business details' })
   @ApiNotFoundResponse({ description: 'Business not found' })
-  async getBySlug(@Param('slug') slug: string) {
+  async getBySlug(@Param('slug') slug: string, @CurrentUser() user: any) {
     const result = await this.queryDispatcher.execute(new GetBusinessQuery(undefined, slug));
+    assertOwnTenant(user, (result as any)?.id ?? (result as any)?.business?.id);
     return {
       status: 'success' as const,
       message: 'Business retrieved',
@@ -168,12 +181,29 @@ export class BusinessController {
   @ApiOperation({ summary: 'Change the subscription plan for the current business' })
   @ApiOkResponse({ description: 'Plan changed' })
   async changePlan(@Body(ValidationPipe) dto: ChangePlanDto, @CurrentUser() user: any) {
-    const data = await this.businessService.changePlan(user.tenantId, dto.plan);
+    const data = await this.businessService.changePlan(user.tenantId, dto.plan, user);
     return {
       status: 'success' as const,
-      message: `Your business is now on the ${dto.plan} plan`,
+      message: data.requiresPayment
+        ? `Complete payment to move to the ${dto.plan} plan`
+        : `Your business is now on the ${dto.plan} plan`,
       data,
       meta: { timestamp: new Date().toISOString() },
+    };
+  }
+
+  @Post('plan/verify')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.PLATFORM_ADMIN, BusinessRole.BILLING_ADMIN)
+  @Permissions('tenant.subscription')
+  @ApiOperation({ summary: 'Verify a plan checkout and apply the plan once paid' })
+  @HttpCode(HttpStatus.OK)
+  async verifyPlanPayment(@Body() body: { reference?: string }, @CurrentUser() user: any) {
+    if (!body?.reference) throw new BadRequestException('Payment reference is required');
+    const data = await this.businessService.confirmPlanPayment(body.reference, user.tenantId);
+    return {
+      status: 'success' as const,
+      message: data.paymentStatus === 'paid' ? `Your business is now on the ${data.current.name} plan` : 'Payment not completed yet',
+      data,
     };
   }
 
@@ -183,8 +213,9 @@ export class BusinessController {
   @ApiOperation({ summary: 'Update business' })
   @ApiOkResponse({ description: 'Business updated' })
   @ApiNotFoundResponse({ description: 'Business not found' })
-  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateBusinessDto) {
-    const updated = await this.businessService.updateSettings(id, dto);
+  async update(@Param('id', ParseUUIDPipe) id: string, @Body(ValidationPipe) dto: UpdateBusinessDto, @CurrentUser() user: any) {
+    assertOwnTenant(user, id);
+    const updated = await this.businessService.updateSettings(id, dto, user.userId, isPlatformStaff(user));
     return {
       status: 'success' as const,
       message: 'Business updated successfully',

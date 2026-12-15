@@ -280,7 +280,11 @@ export class WalletWithdrawal {
   accountNumber: string;
 
   @Column({ type: 'varchar', length: 20, default: 'pending' })
-  status: 'pending' | 'approved' | 'processing' | 'paid' | 'rejected';
+  status: 'pending' | 'approved' | 'processing' | 'paid' | 'rejected' | 'cancelled';
+
+  /** Bank transfer / payout reference recorded when the withdrawal is paid. */
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  payoutReference?: string;
 
   @Column({ type: 'text', nullable: true })
   note?: string;
@@ -296,4 +300,63 @@ export class WalletWithdrawal {
 
   @UpdateDateColumn()
   updatedAt: Date;
+}
+
+
+/**
+ * Wallet ledger. Every change to a business's wallet balances is one row, so
+ * the balance can always be explained and rebuilt. `bucket` says which balance
+ * moved: clearing (paid, not yet released), available (withdrawable) or
+ * withdrawing (requested, not yet paid out).
+ */
+@Entity('wallet_entries')
+@Index('idx_wallet_entries_tenant', ['tenantId', 'createdAt'])
+@Index('idx_wallet_entries_dedupe', ['tenantId', 'kind', 'reference'], { unique: true })
+export class WalletEntry {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'uuid' })
+  tenantId: string;
+
+  /** online_sale | platform_fee | release | sale_reversal | withdrawal | withdrawal_paid | withdrawal_reversal | adjustment */
+  @Column({ type: 'varchar', length: 40 })
+  kind: string;
+
+  /** clearing | available | withdrawing */
+  @Column({ type: 'varchar', length: 20 })
+  bucket: string;
+
+  /** Signed: positive adds to the bucket, negative takes from it. */
+  @Column({ type: 'decimal', precision: 14, scale: 2 })
+  amount: number;
+
+  @Column({ type: 'decimal', precision: 14, scale: 2, default: 0 })
+  availableAfter: number;
+
+  @Column({ type: 'decimal', precision: 14, scale: 2, default: 0 })
+  clearingAfter: number;
+
+  /** Idempotency key within (tenant, kind): payment ref, order id, withdrawal id. */
+  @Column({ type: 'varchar', length: 255 })
+  reference: string;
+
+  @Column({ type: 'uuid', nullable: true })
+  orderId?: string;
+
+  @Column({ type: 'uuid', nullable: true })
+  withdrawalId?: string;
+
+  @Column({ type: 'text', nullable: true })
+  description?: string;
+
+  /** For clearing credits: when they become available if not released earlier. */
+  @Column({ type: 'timestamp', nullable: true })
+  releaseAt?: Date;
+
+  @Column({ type: 'uuid', nullable: true })
+  createdBy?: string;
+
+  @CreateDateColumn()
+  createdAt: Date;
 }

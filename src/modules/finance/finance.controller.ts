@@ -1,6 +1,7 @@
 import {
   Controller, Get, Post, Put, Delete, Body, Param, Query,
   UseInterceptors, UseFilters, HttpCode, HttpStatus, ParseUUIDPipe, ValidationPipe,
+  BadRequestException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiCreatedResponse, ApiNotFoundResponse } from '@nestjs/swagger';
 import { Roles, Permissions } from '../../common/decorators/roles.decorator';
@@ -10,6 +11,7 @@ import { RequestIdInterceptor } from '../../common/interceptors/request-id.inter
 import { TransformInterceptor } from '../../common/guards/transform.interceptor';
 import { AllExceptionsFilter } from '../../common/filters/all-exceptions.filter';
 import { FinanceService } from './finance.service';
+import { WalletService } from './wallet.service';
 import {
   CreateBankStatementDto, CreateBankTransactionDto, CreateFinanceDto,
   CreateJournalEntryDto, FinanceQueryDto, FinanceReportQueryDto,
@@ -25,7 +27,7 @@ interface AuthUser { userId: string; tenantId?: string; branchId?: string; }
 @UseFilters(AllExceptionsFilter)
 @Controller('finance')
 export class FinanceController {
-  constructor(private readonly service: FinanceService) {}
+  constructor(private readonly service: FinanceService, private readonly walletService: WalletService) {}
 
   @Post()
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT)
@@ -65,7 +67,8 @@ export class FinanceController {
   @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.BRANCH_MANAGER, BusinessRole.ACCOUNTANT, BusinessRole.AUDITOR)
   @Permissions('financialDashboard', 'expenses.view')
   async wallet(@CurrentUser() user: AuthUser) {
-    const result = await this.service.getWallet(user.tenantId);
+    if (!user.tenantId) throw new BadRequestException('Tenant context is required');
+    const result = await this.walletService.getWallet(user.tenantId);
     return { status: 'success', message: 'Wallet retrieved', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
@@ -74,20 +77,23 @@ export class FinanceController {
   @Permissions('expenses.create', 'financialDashboard')
   @HttpCode(HttpStatus.CREATED)
   async requestWithdrawal(@Body(ValidationPipe) dto: CreateWalletWithdrawalDto, @CurrentUser() user: AuthUser) {
-    const result = await this.service.requestWithdrawal(dto, user.tenantId, user.userId);
+    if (!user.tenantId) throw new BadRequestException('Tenant context is required');
+    const result = await this.walletService.requestWithdrawal(dto, user.tenantId, user.userId);
     return { status: 'success', message: 'Withdrawal request submitted', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
-  @Put('wallet/withdrawals/:id/status')
-  @Roles(BusinessRole.BUSINESS_OWNER)
-  @Permissions('expenses.edit', 'financialDashboard')
-  async updateWithdrawalStatus(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body(ValidationPipe) dto: UpdateWalletWithdrawalDto,
-    @CurrentUser() user: AuthUser,
-  ) {
-    const result = await this.service.updateWithdrawalStatus(id, dto, user.tenantId, user.userId);
-    return { status: 'success', message: 'Withdrawal status updated', data: result, meta: { timestamp: new Date().toISOString() } };
+  /**
+   * A business can only cancel its own pending request. Approval and payout
+   * are done by platform staff (PUT /platform-admin/withdrawals/:id/status).
+   */
+  @Post('wallet/withdrawals/:id/cancel')
+  @Roles(BusinessRole.BUSINESS_OWNER, BusinessRole.ACCOUNTANT)
+  @Permissions('expenses.create', 'financialDashboard')
+  @HttpCode(HttpStatus.OK)
+  async cancelWithdrawal(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    if (!user.tenantId) throw new BadRequestException('Tenant context is required');
+    const result = await this.walletService.cancelWithdrawal(id, user.tenantId, user.userId);
+    return { status: 'success', message: 'Withdrawal cancelled', data: result, meta: { timestamp: new Date().toISOString() } };
   }
 
   @Get('expenses/by-category')

@@ -32,12 +32,25 @@ export class PaymentService {
     return adapter.initializeTransaction(params);
   }
 
+  async isMonnifyConfigured(): Promise<boolean> {
+    return this.monnify.isConfigured().catch(() => false);
+  }
+
+  /** Verify with a specific provider, regardless of the platform default. */
+  async verifyTransactionForProvider(provider: 'paystack' | 'monnify', reference: string) {
+    return (provider === 'monnify' ? this.monnify : this.paystack).verifyTransaction(reference);
+  }
+
   async verifyTransaction(reference: string) {
     return (await this.getAdapter()).verifyTransaction(reference);
   }
 
   async monnifyVerifyTransaction(reference: string) {
     return this.monnify.verifyTransaction(reference);
+  }
+
+  async verifyWebhookSignatureForProvider(provider: 'paystack' | 'monnify', payload: string, signature: string) {
+    return (provider === 'monnify' ? this.monnify : this.paystack).verifyWebhookSignature(payload, signature);
   }
 
   async verifyWebhookSignature(payload: string, signature: string) {

@@ -81,11 +81,17 @@ export class Tenant {
   @Column({ type: 'varchar', length: 50, nullable: true })
   currency: string;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  /** Wallet: withdrawable balance. */
+  @Column({ type: 'decimal', precision: 14, scale: 2, default: 0 })
   balance: number;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  /** Wallet: requested withdrawals not yet paid out. */
+  @Column({ type: 'decimal', precision: 14, scale: 2, default: 0 })
   pendingBalance: number;
+
+  /** Wallet: online payments received but not yet cleared. */
+  @Column({ type: 'decimal', precision: 14, scale: 2, default: 0 })
+  clearingBalance: number;
 
   @Column({ type: 'text', nullable: true })
   tags: string;
@@ -199,7 +205,7 @@ export class AuditLog {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column({ type: 'uuid' })
+  @Column({ type: 'uuid', nullable: true })
   @Index()
   tenantId: string;
 
@@ -320,6 +326,7 @@ export function mapTenantFromDatabase(row: Record<string, any>): Tenant {
     currency: row.currency,
     balance: row.balance,
     pendingBalance: row.pendingBalance,
+    clearingBalance: row.clearingBalance ?? 0,
     tags: row.tags ? JSON.parse(row.tags) : undefined,
     status: row.status,
     ownerId: row.ownerId,

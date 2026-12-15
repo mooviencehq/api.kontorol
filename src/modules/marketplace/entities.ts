@@ -10,10 +10,17 @@ export class MarketplaceIntegration {
   branchId?: string;
   @Column({ type: 'varchar', length: 255, nullable: true })
   platform?: string;
-  @Column({ type: 'varchar', length: 255, nullable: true })
+  /** Encrypted at rest (see common/secret-box); never returned by the API. */
+  @Column({ type: 'text', nullable: true })
   apiKey?: string;
-  @Column({ type: 'varchar', length: 255, nullable: true })
+  /** Encrypted at rest; never returned by the API. */
+  @Column({ type: 'text', nullable: true })
   apiSecret?: string;
+  /** Encrypted HMAC secret the marketplace signs inbound webhooks with. */
+  @Column({ type: 'text', nullable: true })
+  webhookSecret?: string;
+  @Column({ type: 'text', nullable: true })
+  lastError?: string;
   @Column({ default: 'active' })
   status: string;
   @Column({ type: 'timestamp', nullable: true })
@@ -47,6 +54,9 @@ export class MarketplaceOrder {
   items?: any;
   @Column({ type: 'timestamp', nullable: true })
   placedAt?: Date;
+  /** The Kontorol order created from this marketplace order. */
+  @Column({ type: 'uuid', nullable: true })
+  orderId?: string;
   @CreateDateColumn()
   createdAt: Date;
   @UpdateDateColumn()

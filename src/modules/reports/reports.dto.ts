@@ -62,7 +62,7 @@ export class CreateReportScheduleDto {
   @MaxLength(255)
   name: string;
 
-  @IsIn(['sales-summary', 'inventory-valuation', 'top-products', 'low-stock', 'tax-report', 'profit-loss'])
+  @IsIn(['sales-summary', 'inventory-valuation', 'top-products', 'low-stock', 'tax-report', 'profit-loss', 'balance-sheet', 'cash-flow'])
   reportType: string;
 
   @IsArray()
@@ -106,7 +106,7 @@ export class UpdateReportScheduleDto {
   name?: string;
 
   @IsOptional()
-  @IsIn(['sales-summary', 'inventory-valuation', 'top-products', 'low-stock', 'tax-report', 'profit-loss'])
+  @IsIn(['sales-summary', 'inventory-valuation', 'top-products', 'low-stock', 'tax-report', 'profit-loss', 'balance-sheet', 'cash-flow'])
   reportType?: string;
 
   @IsOptional()

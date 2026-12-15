@@ -1,7 +1,9 @@
-import { Injectable, NotFoundException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { Branch } from '../../tenant/entities/tenant.entity';
+import { ProductVariant } from './entities/product.entity';
+import { Injectable, NotFoundException, ConflictException, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, Like, LessThanOrEqual, FindOptionsWhere, Not, IsNull } from 'typeorm';
+import { Repository, In, Like, ILike, LessThanOrEqual, FindOptionsWhere, Not, IsNull } from 'typeorm';
 import { Product } from './entities/product.entity';
 import { ProductCategory } from './entities/product-category.entity';
 import { ProductBrand } from './entities/product-brand.entity';
@@ -73,13 +75,15 @@ export class ProductService {
       images: command.images,
       tags: command.tags,
       attributes: command.attributes,
-      variants: command.variants,
       bundles: command.bundles,
       createdBy: command.createdBy,
       createdAt: command.createdAt,
     });
 
     const saved = await this.productRepo.save(product);
+    if (Array.isArray(command.variants)) {
+      (saved as any).variants = await this.replaceVariants(saved, command.variants);
+    }
 
     // Emit event
     this.emit(new ProductCreatedEvent(
@@ -126,13 +130,13 @@ export class ProductService {
     if (command.images !== undefined) updates.images = command.images;
     if (command.tags !== undefined) updates.tags = command.tags;
     if (command.attributes !== undefined) updates.attributes = command.attributes;
-    if (command.variants !== undefined) updates.variants = command.variants;
     if (command.bundles !== undefined) updates.bundles = command.bundles;
     if (command.expiryDate !== undefined) updates.expiryDate = command.expiryDate;
     if (command.batchNumber !== undefined) updates.batchNumber = command.batchNumber;
     if (command.serialNumber !== undefined) updates.serialNumber = command.serialNumber;
 
     await this.productRepo.update(command.productId, updates);
+    if (Array.isArray(command.variants)) await this.replaceVariants(product, command.variants);
 
     const updated = await this.productRepo.findOne({ where: { id: command.productId } });
 
@@ -247,89 +251,88 @@ export class ProductService {
     return { productId: command.productId, quantity: command.quantity, newStockQty: product.stockQty };
   }
 
-  async recordStockTransfer(command: StockTransferCommand) {
-    const fromProduct = await this.productRepo.findOne({ where: { id: command.productId, tenantId: command.tenantId, branchId: command.fromBranchId } });
-    if (!fromProduct) {
-      throw new NotFoundException('Product not found in source branch');
-    }
-
-    if (fromProduct.stockQty < command.quantity) {
-      throw new ConflictException(`Insufficient stock in source branch. Available: ${fromProduct.stockQty}, Requested: ${command.quantity}`);
-    }
-
-    const toProduct = await this.productRepo.findOne({ where: { id: command.productId, tenantId: command.tenantId, branchId: command.toBranchId } });
-
-    // Create transactions
-    const outTransaction = (this.stockTransactionRepo as any).create({
-      id: uuidv4(),
-      tenantId: command.tenantId,
-      productId: command.productId,
-      branchId: command.fromBranchId,
-      type: 'transfer_out',
-      quantity: command.quantity,
-      costPrice: command.costPrice,
-      reference: command.reference,
-      userId: command.transferredBy,
-      notes: command.notes,
-      createdAt: command.transferredAt,
-    });
-
-    const inTransaction = (this.stockTransactionRepo as any).create({
-      id: uuidv4(),
-      tenantId: command.tenantId,
-      productId: command.productId,
-      branchId: command.toBranchId,
-      type: 'transfer_in',
-      quantity: command.quantity,
-      costPrice: command.costPrice,
-      reference: command.reference,
-      userId: command.transferredBy,
-      notes: command.notes,
-      createdAt: command.transferredAt,
-    });
-
-    await this.stockTransactionRepo.save([outTransaction, inTransaction]);
-
-    fromProduct.stockQty -= command.quantity;
-    await this.productRepo.save(fromProduct);
-
-    if (toProduct) {
-      toProduct.stockQty += command.quantity;
-      await this.productRepo.save(toProduct);
-    } else {
-      // Create new product record for destination branch
-      const newProduct = (this.productRepo as any).create({
-        id: uuidv4(),
-        tenantId: command.tenantId,
-        branchId: command.toBranchId,
-        sku: fromProduct.sku,
-        barcode: fromProduct.barcode,
-        name: fromProduct.name,
-        description: fromProduct.description,
-        categoryId: fromProduct.categoryId,
-        brandId: fromProduct.brandId,
-        unitId: fromProduct.unitId,
-        costPrice: command.costPrice,
-        sellingPrice: fromProduct.sellingPrice,
-        markup: fromProduct.markup,
-        stockQty: command.quantity,
-        reorderPoint: fromProduct.reorderPoint,
-        minStockQty: fromProduct.minStockQty,
-        maxStockQty: fromProduct.maxStockQty,
-        isActive: fromProduct.isActive,
-        isOnlineVisible: fromProduct.isOnlineVisible,
-        isOnlinePurchasable: fromProduct.isOnlinePurchasable,
-        isPrescriptionRequired: fromProduct.isPrescriptionRequired,
-        isFeatured: fromProduct.isFeatured,
-        weight: fromProduct.weight,
-        weightUnit: fromProduct.weightUnit,
-        images: fromProduct.images,
-        tags: fromProduct.tags,
-        attributes: fromProduct.attributes,
-        createdBy: fromProduct.createdBy,
+  /**
+   * Variants live in their own table. Accepts the shapes the UI sends
+   * ({ name, price, quantity } or { name, sellingPrice, stockQty, ... }); a
+   * variant without its own price inherits the product's price.
+   */
+  private async replaceVariants(product: Product, variants: any[]) {
+    const repo = this.productRepo.manager.getRepository(ProductVariant);
+    await repo.delete({ productId: product.id });
+    const rows = variants
+      .filter((v) => v && String(v.name || v.label || '').trim())
+      .map((v) => {
+        const sellingPrice = Number(v.sellingPrice ?? v.price ?? product.sellingPrice ?? 0);
+        const costPrice = Number(v.costPrice ?? v.cost ?? product.costPrice ?? 0);
+        const stockQty = Math.max(0, Math.floor(Number(v.stockQty ?? v.quantity ?? v.stock ?? 0)));
+        if (!Number.isFinite(sellingPrice) || sellingPrice < 0) throw new BadRequestException(`Invalid price for variant ${v.name}`);
+        return repo.create({
+          productId: product.id,
+          name: String(v.name || v.label).trim().slice(0, 255),
+          sku: v.sku ? String(v.sku).slice(0, 100) : undefined,
+          barcode: v.barcode ? String(v.barcode).slice(0, 100) : undefined,
+          sellingPrice,
+          costPrice: Number.isFinite(costPrice) ? costPrice : 0,
+          stockQty,
+          attributes: v.attributes && typeof v.attributes === 'object' ? v.attributes : {},
+        });
       });
-      await this.productRepo.save(newProduct);
-    }
+    return rows.length ? repo.save(rows) : [];
+  }
+
+  async recordStockTransfer(command: StockTransferCommand) {
+    if (!command.toBranchId) throw new BadRequestException('Choose the outlet to transfer stock to');
+    if (!command.fromBranchId) throw new BadRequestException('Choose the outlet to transfer stock from');
+    if (command.toBranchId === command.fromBranchId) throw new BadRequestException('Source and destination outlets must be different');
+    const quantity = Number(command.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1) throw new BadRequestException('Transfer quantity must be a positive whole number');
+
+    await this.productRepo.manager.transaction(async (manager) => {
+      const destination = await manager.getRepository(Branch).findOne({ where: { id: command.toBranchId, tenantId: command.tenantId } });
+      if (!destination) throw new BadRequestException('Destination outlet does not belong to this business');
+      if ((destination as any).active === false) throw new BadRequestException('Destination outlet is inactive');
+
+      const products = manager.getRepository(Product);
+      const fromProduct = await products.findOne({
+        where: { id: command.productId, tenantId: command.tenantId, branchId: command.fromBranchId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!fromProduct) throw new NotFoundException('Product not found in source outlet');
+      if (fromProduct.stockQty < quantity) {
+        throw new ConflictException(`Insufficient stock in source outlet. Available: ${fromProduct.stockQty}, Requested: ${quantity}`);
+      }
+
+      // The same item at another outlet is a separate product row with the same SKU.
+      let toProduct = fromProduct.sku
+        ? await products.findOne({
+            where: { tenantId: command.tenantId, branchId: command.toBranchId, sku: fromProduct.sku },
+            lock: { mode: 'pessimistic_write' },
+          })
+        : null;
+      if (!toProduct) {
+        const { id: _id, createdAt: _c, updatedAt: _u, ...copy } = fromProduct as any;
+        toProduct = products.create({ ...copy, id: uuidv4(), branchId: command.toBranchId, stockQty: 0 }) as unknown as Product;
+      }
+
+      fromProduct.stockQty -= quantity;
+      toProduct.stockQty = Number(toProduct.stockQty || 0) + quantity;
+      await products.save([fromProduct, toProduct]);
+
+      const costPrice = command.costPrice ?? fromProduct.costPrice;
+      const tx = manager.getRepository(StockTransaction);
+      await tx.save(<StockTransaction[]>[
+        tx.create({
+          id: uuidv4(), tenantId: command.tenantId, productId: fromProduct.id, branchId: command.fromBranchId,
+          type: 'transfer_out', quantity, costPrice, reference: command.reference, userId: command.transferredBy,
+          notes: command.notes, createdAt: command.transferredAt,
+        } as any) as unknown as StockTransaction,
+        tx.create({
+          id: uuidv4(), tenantId: command.tenantId, productId: toProduct.id, branchId: command.toBranchId,
+          type: 'transfer_in', quantity, costPrice, reference: command.reference, userId: command.transferredBy,
+          notes: command.notes, createdAt: command.transferredAt,
+        } as any) as unknown as StockTransaction,
+      ]);
+    });
 
     // Emit event
     this.emit(new StockTransferredEvent(
@@ -581,17 +584,22 @@ export class ProductService {
 
   async searchProducts(query: SearchProductsQuery): Promise<SearchProductsResult> {
     const where: FindOptionsWhere<Product> = { tenantId: query.tenantId };
+    const term = String(query.query ?? '').trim();
+    query = { ...query, query: term } as SearchProductsQuery;
 
     if (query.branchId) {
       where.branchId = query.branchId;
     }
 
+    // Case-insensitive match on name, SKU or barcode; an empty term lists products.
     const [products, total] = await this.productRepo.findAndCount({
-      where: [
-        { ...where, name: Like(`%${query.query}%`) },
-        { ...where, sku: Like(`%${query.query}%`) },
-        { ...where, barcode: Like(`%${query.query}%`) },
-      ],
+      where: term
+        ? [
+            { ...where, name: ILike(`%${term}%`) },
+            { ...where, sku: ILike(`%${term}%`) },
+            { ...where, barcode: ILike(`%${term}%`) },
+          ]
+        : where,
       order: { stockQty: 'DESC' },
       take: query.limit,
     });
@@ -624,7 +632,8 @@ export class ProductService {
   }
 
   private calculateMatchScore(productName: string, searchTerm: string): number {
-    const name = productName.toLowerCase();
+    if (!searchTerm) return 0;
+    const name = String(productName || '').toLowerCase();
     const term = searchTerm.toLowerCase();
 
     if (name === term) return 100;

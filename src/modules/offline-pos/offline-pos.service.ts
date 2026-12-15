@@ -1,3 +1,4 @@
+import { computeTotals, resolveTaxRate } from '../../common/pricing';
 import {
   BadRequestException,
   ConflictException,
@@ -49,9 +50,11 @@ export class OfflinePosService {
       if (!current || product.branchId === branchId) byId.set(product.id, product);
     }
 
+    const taxRate = await resolveTaxRate(this.dataSource.manager, tenantId!, branchId);
     return {
       outlet: { id: branch.id, name: branch.name },
       currency: tenant?.currency || 'NGN',
+      taxRate,
       products: [...byId.values()].map((product) => ({
         id: product.id,
         sku: product.sku,
@@ -83,7 +86,7 @@ export class OfflinePosService {
       }))
       .sort((a, b) => a.productId.localeCompare(b.productId));
     const payloadHash = createHash('sha256')
-      .update(JSON.stringify({ branchId: dto.branchId, paymentMethod: dto.paymentMethod, items }))
+      .update(JSON.stringify({ branchId: dto.branchId, paymentMethod: dto.paymentMethod, items, discount: Number(dto.discount || 0) }))
       .digest('hex');
     const existing = await this.syncRepo.findOne({
       where: { tenantId: user.tenantId, idempotencyKey: dto.idempotencyKey },
@@ -142,16 +145,18 @@ export class OfflinePosService {
           }
         }
 
-        const subtotal = this.round(lines.reduce((sum, line) => sum + line.total, 0));
+        const taxRate = await resolveTaxRate(manager, user.tenantId!, branchId);
+        const totals = computeTotals(lines.map((line) => line.total), dto.discount, taxRate);
+        const subtotal = totals.subtotal;
         const sale = manager.create(Sale, {
           id: saleId,
           tenantId: user.tenantId,
           branchId,
           receiptNumber: `OFF-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${saleId.slice(0, 8).toUpperCase()}`,
           subtotal,
-          tax: 0,
-          discount: 0,
-          total: subtotal,
+          tax: totals.tax,
+          discount: totals.discount,
+          total: totals.total,
           paymentMethod: 'cash',
           status: 'completed',
           cashierId: dto.cashierId || user.userId,
